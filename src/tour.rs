@@ -102,10 +102,12 @@ fn tour(
     *camera = Transform::from_translation(place.transform_point(stop.eye)).looking_at(place.transform_point(stop.look), Vec3::Y);
 
     tour.frame += 1;
-    if tour.frame > SETTLE && tour.frame <= SETTLE + TIMED {
+    // The first stop waits for the shaders too.
+    let settle = if tour.stop == 0 { 8 * SETTLE } else { SETTLE };
+    if tour.frame > settle && tour.frame <= settle + TIMED {
         tour.gpu.push(gpu_ms(&store));
     }
-    if tour.frame == SETTLE + TIMED {
+    if tour.frame == settle + TIMED {
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(format!("{}/{}.png", tour.dir, stop.name)));
         tour.gpu.sort_by(f64::total_cmp);
         println!("{:<10} {:5.2} ms GPU", stop.name, tour.gpu[tour.gpu.len() / 2]);
@@ -121,7 +123,7 @@ fn tour(
             }
         }
     }
-    if tour.frame >= SETTLE + TIMED + 10 {
+    if tour.frame >= settle + TIMED + 10 {
         tour.stop += 1;
         tour.frame = 0;
         tour.gpu.clear();

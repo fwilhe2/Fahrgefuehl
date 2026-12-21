@@ -10,6 +10,8 @@ mod controls;
 mod hud;
 mod juice;
 mod replay;
+mod scenery;
+mod shapes;
 mod sky;
 mod sound;
 mod textures;
@@ -130,6 +132,7 @@ fn main() {
         ControlsPlugin,
         view::ViewPlugin,
         sky::SkyPlugin,
+        scenery::SceneryPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
         sound::SoundPlugin,

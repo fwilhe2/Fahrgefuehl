@@ -10,7 +10,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use avian3d::prelude::*;
 use bevy::{math::Affine2, prelude::*};
 
-use crate::{car::Layer, textures};
+use crate::{car::Layer, scenery::APRON, textures};
 
 /// Half the side of the ground slab, m.
 pub const GROUND_HALF: f32 = 2000.0;
@@ -167,15 +167,18 @@ fn dress(
     for (entity, piece) in &pieces {
         let (mesh, material) = match *piece {
             Piece::Ground => {
+                // Only the proving ground is paved; the land around it is
+                // `scenery`'s, with a hole left for this.
+                let (size, middle) = (APRON.1 - APRON.0, (APRON.0 + APRON.1) / 2.0);
                 let material = materials.add(StandardMaterial {
                     base_color_texture: Some(images.add(grid_texture())),
                     perceptual_roughness: 0.9,
-                    uv_transform: Affine2::from_scale(Vec2::splat(2.0 * GROUND_HALF / 10.0)),
+                    uv_transform: Affine2::from_scale(size / 10.0),
                     ..default()
                 });
-                let mesh = meshes.add(Plane3d::default().mesh().size(2.0 * GROUND_HALF, 2.0 * GROUND_HALF));
+                let mesh = meshes.add(Plane3d::default().mesh().size(size.x, size.y));
                 // The collider's centre is half a metre down; the plane sits on top.
-                commands.entity(entity).insert(Visibility::default()).with_child((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_xyz(0.0, 0.5, 0.0)));
+                commands.entity(entity).insert(Visibility::default()).with_child((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_xyz(middle.x, 0.5, middle.y)));
                 continue;
             }
             Piece::Box { size, color } => (

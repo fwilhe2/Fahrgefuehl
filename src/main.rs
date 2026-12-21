@@ -1,0 +1,145 @@
+//! A proof of concept for satisfying arcade-sim driving. See POC.md.
+//!
+//! `fahrgefuehl [preset.ron]` drives; `fahrgefuehl bench [preset.ron]` runs
+//! scripted manoeuvres without a window and prints what the car did.
+
+mod bench;
+mod car;
+mod controls;
+mod hud;
+mod track;
+mod tuning;
+mod view;
+
+use std::path::Path;
+
+use avian3d::prelude::*;
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
+};
+
+use crate::{
+    car::{CarPlugin, CarSpec, PHYSICS_HZ, car_bundle},
+    controls::{ControlsPlugin, Player},
+};
+
+/// Physics, the car model and the fixed rate: everything both the game and
+/// the bench need.
+pub struct SimPlugin;
+
+impl Plugin for SimPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
+            .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
+            .insert_resource(SubstepCount(2))
+            .add_plugins(CarPlugin);
+    }
+}
+
+/// The car's spec: the preset named on the command line, else
+/// `presets/sports.ron` (written from the defaults if missing).
+fn starting_spec(arg: Option<&str>) -> CarSpec {
+    let default_path = Path::new(tuning::PRESET_DIR).join("sports.ron");
+    if !default_path.exists() {
+        let _ = std::fs::create_dir_all(tuning::PRESET_DIR);
+        let text = ron::ser::to_string_pretty(&CarSpec::default(), ron::ser::PrettyConfig::default()).unwrap();
+        let _ = std::fs::write(&default_path, text);
+    }
+    let path = arg.map(Path::new).unwrap_or(&default_path);
+    match tuning::load_preset(path) {
+        Ok(spec) => spec,
+        Err(e) => {
+            eprintln!("could not load {}: {e}; using defaults", path.display());
+            CarSpec::default()
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("bench-cost") {
+        bench::cost(starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench") {
+        bench::run(starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    let spec = starting_spec(args.first().map(String::as_str));
+
+    let mut app = App::new();
+    // A slow frame (the laptop's CPU throttles hard) slows the game down
+    // instead of making the next frame run ever more physics steps.
+    let mut clock = Time::<Virtual>::default();
+    clock.set_max_delta(std::time::Duration::from_millis(50));
+    app.insert_resource(clock);
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window { title: "Fahrgefühl".into(), ..default() }),
+        ..default()
+    }))
+    .add_plugins((
+        SimPlugin,
+        ControlsPlugin,
+        view::ViewPlugin,
+        track::TrackVisuals,
+        hud::HudPlugin,
+        tuning::TuningPlugin,
+    ))
+    .add_systems(Startup, move |mut commands: Commands| {
+        track::spawn_ground(&mut commands);
+        track::spawn_features(&mut commands);
+        commands.spawn((car_bundle(spec.clone(), Transform::from_xyz(0.0, 0.8, 0.0)), Player));
+    });
+    if let Ok(path) = std::env::var("RACING_SCREENSHOT") {
+        let after: f32 = std::env::var("RACING_SHOT_AFTER").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
+        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<bool>, mut exit: MessageWriter<AppExit>| {
+            let t = time.elapsed_secs();
+            if !*taken && t > after {
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
+                *taken = true;
+            }
+            if t > after + 1.5 {
+                exit.write(AppExit::Success);
+            }
+        });
+    }
+    if std::env::var_os("RACING_FPS").is_some() {
+        app.add_systems(FixedFirst, |mut steps: ResMut<FixedSteps>| {
+            steps.0 += 1;
+            steps.2 = Some(std::time::Instant::now());
+        })
+        .add_systems(FixedLast, |mut steps: ResMut<FixedSteps>| {
+            if let Some(start) = steps.2.take() {
+                steps.1 += start.elapsed().as_secs_f32();
+            }
+        })
+            .init_resource::<FixedSteps>()
+            .add_systems(Last, frame_log);
+    }
+    app.run();
+}
+
+#[derive(Resource, Default)]
+struct FixedSteps(u32, f32, Option<std::time::Instant>);
+
+/// Once a second: frames, the worst frame, physics steps run.
+fn frame_log(time: Res<Time<Real>>, mut steps: ResMut<FixedSteps>, mut acc: Local<(f32, u32, f32)>, cars: Query<&Transform, With<Player>>) {
+    let dt = time.delta_secs();
+    acc.0 += dt;
+    acc.1 += 1;
+    acc.2 = acc.2.max(dt);
+    if acc.0 >= 1.0 {
+        let pos = cars.iter().next().map(|t| t.translation).unwrap_or_default();
+        // The CPU's mean clock: this laptop throttles hard.
+        let mhz = std::fs::read_to_string("/proc/cpuinfo").ok().map(|text| {
+            let clocks: Vec<f32> = text.lines().filter(|l| l.starts_with("cpu MHz")).filter_map(|l| l.split(':').nth(1)?.trim().parse().ok()).collect();
+            clocks.iter().sum::<f32>() / clocks.len().max(1) as f32
+        });
+        println!("t {:5.1}  {:3} fps  worst {:5.1} ms  physics steps {:4} ({:4.0} ms)  cpu {:4.0} MHz  car at {:.0},{:.0},{:.0}",
+            time.elapsed_secs(), acc.1, acc.2 * 1000.0, steps.0, steps.1 * 1000.0, mhz.unwrap_or(0.0), pos.x, pos.y, pos.z);
+        *acc = (0.0, 0, 0.0);
+        steps.0 = 0;
+        steps.1 = 0.0;
+    }
+}

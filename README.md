@@ -1,0 +1,67 @@
+# Fahrgefühl
+
+A proof of concept for arcade-sim driving that feels good (see `POC.md`):
+Bevy 0.20, avian3d for rigid bodies and collisions, our own ray-cast car
+model on top. Keyboard and gamepad.
+
+```sh
+cargo run                         # drive; loads presets/sports.ron
+cargo run -- presets/other.ron    # drive another preset
+cargo run -- bench                # scripted manoeuvres, no window: the numbers to tune against
+RACING_TRACE=drift cargo run -- bench   # …and print one manoeuvre (drift, flick, liftoff) every 0.1 s
+```
+
+Needs `systemd-devel` (libudev, for gamepads) on Fedora.
+
+## Controls
+
+| | Keyboard | Gamepad |
+|---|---|---|
+| Throttle / brake | W / S (arrows) | right / left trigger |
+| Reverse | hold brake at a stop | hold left trigger at a stop |
+| Steer | A / D (arrows) | left stick |
+| Handbrake | Space | A (south) or right bumper |
+| Reset onto wheels | R | Y (north) or Select |
+| Camera (chase, far, hood) | C | |
+| Force gizmos | G | |
+| Tuning panel / telemetry | F1 / F2 | |
+
+## Tuning
+
+Every number of the car is a slider on the tuning panel (F1), and the
+change applies immediately. Save the result as a preset; presets are RON
+files in `presets/`, and the panel lists them for loading. `sports.ron` is
+written from the code's defaults when missing.
+
+The car model (`src/car.rs`): four ray-cast wheels with spring, damper and
+anti-roll bar; tyre side force from slip angle with a peak and a gentle
+fall-off; friction circle; engine torque curve and automatic gearbox; drag
+and downforce. On top, the arcade layer, each part with its own slider:
+- steering lock that narrows with speed and is capped where the front
+  tyres give their most grip
+- countersteer assist
+- yaw and body-slip stability
+- handbrake
+- drift assist that holds the slip angle the stick asks for, and keeps
+  speed while drifting
+- extra gravity
+- self-levelling in the air
+
+## Checks without a window
+
+```sh
+RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0.6" RACING_GIZMOS=1 cargo run
+```
+
+`RACING_PANEL=1` opens both panels.
+
+`RACING_FPS=1` prints frames per second, the worst frame and the CPU time
+spent in physics, once a second.
+
+**Stutter to ~8 fps after 15–40 s?** Watch the `cpu … MHz` column of
+`RACING_FPS=1`. If it drops to about 200 MHz, the laptop's firmware is
+clamping the CPU because the charger can't supply what the CPU and the
+discrete Radeon draw together. A USB-C charger that negotiates only 9 V
+(about 30 W, see `/sys/class/power_supply/ucsi-*/voltage_max`) does
+that. Use a 65 W (20 V) charger, or render on the Intel GPU:
+`WGPU_ADAPTER_NAME=intel cargo run`.

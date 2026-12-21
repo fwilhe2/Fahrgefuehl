@@ -192,11 +192,14 @@ fn tuning_panel(
                 slider(ui, &mut s.steer_min_deg, 1.0..=15.0, "min lock (°)");
                 slider(ui, &mut s.countersteer, 0.0..=1.5, "countersteer assist");
                 slider(ui, &mut s.yaw_stability, 0.0..=3.0, "yaw stability");
+                slider(ui, &mut s.turn_in, 0.0..=3.0, "turn-in assist");
+                slider(ui, &mut s.slip_stability, 0.0..=3.0, "slip stability");
+                slider(ui, &mut s.steer_time, 0.0..=0.5, "steering time at 100 km/h (s)");
                 slider(ui, &mut s.drift_assist, 0.0..=2.0, "drift assist");
                 slider(ui, &mut s.drift_angle_deg, 10.0..=60.0, "drift angle (°)");
                 slider(ui, &mut s.drift_entry_deg, 4.0..=30.0, "drift entry on power (°)");
                 slider(ui, &mut s.drift_keep_speed, 0.0..=1.5, "drift keeps speed");
-                slider(ui, &mut s.steer_to_grip, 0.0..=3.0, "steer to grip (0 off)");
+                slider(ui, &mut s.steer_to_grip, 0.0..=3.0, "front slip at full stick (× peak)");
                 slider(ui, &mut s.handbrake_grip, 0.0..=1.0, "rear grip on handbrake");
                 slider(ui, &mut s.handbrake_recovery, 0.05..=3.0, "handbrake recovery (s)");
                 slider(ui, &mut s.gravity_scale, 1.0..=3.0, "gravity (g)");

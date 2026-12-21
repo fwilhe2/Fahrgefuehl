@@ -417,7 +417,9 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
     let sample = &circuit.samples[i];
     let off = (pos - sample.pos).dot(sample.right);
     wheel += (-1.2 * off / (speed + 5.0)).atan();
-    let steer = (wheel / spec.steer_lock(speed)).clamp(-1.0, 1.0);
+    // The stick asks for a yaw rate: the arc's, as a share of the most.
+    let yaw = speed * wheel.tan() / spec.wheelbase;
+    let steer = (yaw / spec.max_yaw(speed).max(0.01)).clamp(-1.0, 1.0);
     // Speed: what the plan wants a little ahead, the car's reaction time.
     let soon = circuit.wrap(i as isize + ((0.4 * speed) / STEP) as isize + 1);
     let error = circuit.plan[soon] - speed;

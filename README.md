@@ -12,6 +12,7 @@ RACING_TRACE=drift cargo run -- bench   # …and print one manoeuvre (drift, fli
 cargo run -- bench-jump           # only the landings: drops, the ramp, the humps
 RACING_TRACE=jump cargo run -- bench-jump   # …every step of each landing (or humps: the run at 50 km/h)
 cargo run -- bench-wall           # only the wall glances
+cargo run -- bench-steer          # steering steps at speed: response, overshoot, letting go
 cargo run -- bench-lap            # the bot drives three laps of the circuit: lap times to compare tunings
 cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded drive, headless
 ```
@@ -73,10 +74,12 @@ The car model (`src/car.rs`): four ray-cast wheels with spring, damper
 up a landing instead of springing the car back up; tyre side force from
 slip angle with a peak and a gentle fall-off; friction circle; engine
 torque curve and automatic gearbox; drag and downforce. On top, the arcade layer, each part with its own slider:
-- steering lock that narrows with speed and is capped where the front
-  tyres give their most grip
+- steering that asks for a turn, not a wheel angle: half stick is half
+  the tightest turn the tyres can hold, at any speed; the wheels follow
+  the stick a little slower the faster the car goes
 - countersteer assist
-- yaw and body-slip stability
+- yaw stability that holds the car to the turn the stick asks for, and
+  body-slip stability that catches a slow spin
 - handbrake
 - drift assist that holds the slip angle the stick asks for, and keeps
   speed while drifting

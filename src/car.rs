@@ -36,6 +36,9 @@ const BUMP_STOP_PART: f32 = 0.3;
 /// stop any slide dead, where a real tyre's force needs half a metre of
 /// rolling to build up.
 const GRIP_LOAD_MAX: f32 = 3.0;
+/// Yaw assists' gain at strength 1, 1/s: how fast a yaw rate off what the
+/// stick asks for is pulled back.
+const YAW_GAIN: f32 = 15.0;
 /// Wall glance: a share of the speed the car hits a wall with is taken
 /// off its speed along the wall, another share comes back as a bounce off
 /// it (at most `WALL_BOUNCE_MAX`), and instead of the spin a corner's
@@ -163,6 +166,16 @@ pub struct CarSpec {
     pub countersteer: f32,
     /// Strength of the torque that damps yaw beyond what steering asks for.
     pub yaw_stability: f32,
+    /// Strength of the torque that turns body slip past a few degrees back,
+    /// outside a drift.
+    pub slip_stability: f32,
+    /// Seconds the steering takes from centre to full stick at 100 km/h;
+    /// it scales with speed, so it is quick when slow and calm when fast.
+    /// Back to centre is twice as quick.
+    pub steer_time: f32,
+    /// Strength of the torque that helps yaw up to what steering asks for:
+    /// the car turns as much as the stick says, not more, not less.
+    pub turn_in: f32,
     /// Rear side grip while the handbrake is held, as a share.
     pub handbrake_grip: f32,
     /// Time for rear grip to come back after the handbrake, s.
@@ -182,8 +195,8 @@ pub struct CarSpec {
     /// While drifting on throttle, push along the direction of travel to
     /// make up this share of what the sliding tyres scrub off.
     pub drift_keep_speed: f32,
-    /// Caps full lock at speed near the angle that uses all the front
-    /// grip, plus this many peak slip angles (0 = off).
+    /// At full stick the front wheels turn this many peak slip angles past
+    /// the turn's geometric angle: the slip the tyres need to push.
     pub steer_to_grip: f32,
 }
 
@@ -245,7 +258,10 @@ impl Default for CarSpec {
             steer_half_speed: 18.0,
             steer_min_deg: 4.0,
             countersteer: 0.5,
-            yaw_stability: 0.6,
+            turn_in: 0.4,
+            slip_stability: 1.0,
+            steer_time: 0.12,
+            yaw_stability: 3.0,
             handbrake_grip: 0.35,
             handbrake_recovery: 0.6,
             gravity_scale: 1.5,
@@ -303,18 +319,36 @@ impl CarSpec {
         self.peak_torque * shape
     }
 
-    /// Wheel angle at full lock at this forward speed, rad.
+    /// Wheel angle at full lock at this forward speed, rad: what the
+    /// steering rack allows, narrowing with speed.
     pub fn steer_lock(&self, speed: f32) -> f32 {
         let half = self.steer_half_speed.max(0.1);
-        let mut lock = (self.steer_lock_deg * half / (half + speed.abs())).to_radians();
-        if self.steer_to_grip > 0.0 {
-            // The angle for the tightest turn the tyres can hold (L·μg/v²),
-            // plus the slip they need to give that force.
-            let v2 = (speed * speed).max(1.0);
-            let grip = 0.85 * self.wheelbase * self.grip * self.gravity() / v2 + self.steer_to_grip * self.peak_slip_deg.to_radians();
-            lock = lock.min(grip);
-        }
-        lock.max(self.steer_min_deg.to_radians())
+        (self.steer_lock_deg * half / (half + speed.abs())).to_radians().max(self.steer_min_deg.to_radians())
+    }
+
+    /// The yaw rate full stick asks for at this forward speed, rad/s: the
+    /// tightest turn the lock allows, or the tyres can hold.
+    pub fn max_yaw(&self, speed: f32) -> f32 {
+        let v = speed.abs();
+        let geometric = v * self.steer_lock(speed).tan() / self.wheelbase;
+        let grip = self.grip * self.gravity() / v.max(1.0);
+        geometric.min(grip)
+    }
+
+    /// The stick asks for a turn, not a wheel angle: a share of
+    /// [`max_yaw`](Self::max_yaw), so half stick is half the turn at any
+    /// speed. Returns the wheel angle for it (rad, positive right) and the
+    /// yaw rate it asks for (rad/s, positive left).
+    pub fn steer_for(&self, stick: f32, speed: f32) -> (f32, f32) {
+        let v = speed.abs().max(0.5);
+        let yaw = stick.abs().min(1.0) * self.max_yaw(speed);
+        let geometric = (self.wheelbase * yaw / v).atan();
+        // The slip the front tyres need for that much side force, from the
+        // curve's rising half: share = x(2 − x).
+        let share = (v * yaw / (self.grip * self.gravity())).min(1.0);
+        let slip = (1.0 - (1.0 - share).sqrt()) * self.steer_to_grip * self.peak_slip_deg.to_radians();
+        let wheel = (geometric + slip).min(self.steer_lock(speed).max(geometric));
+        (wheel * stick.signum(), -yaw * stick.signum() * speed.signum())
     }
 
     /// Side force for a slip angle, as a share of what friction allows.
@@ -390,6 +424,8 @@ pub struct CarState {
     /// rad/s; positive turns left.
     pub yaw_rate: f32,
     pub yaw_target: f32,
+    /// The stick as the steering rack has followed it so far, −1..1.
+    pub steer: f32,
     /// Angle between heading and travel, rad; positive when sliding right.
     pub body_slip: f32,
     /// In g, in the body's frame: forward and rightward.
@@ -424,6 +460,7 @@ impl Default for CarState {
             speed: 0.0,
             yaw_rate: 0.0,
             yaw_target: 0.0,
+            steer: 0.0,
             body_slip: 0.0,
             accel: Vec2::ZERO,
             airborne: 0.0,
@@ -549,10 +586,13 @@ pub fn drive(
         state.throttle = throttle;
         state.brake = brake;
 
-        // Steering: the lock narrows with speed, the countersteer assist
-        // turns the wheels toward where the car is going.
-        let lock = spec.steer_lock(v_forward);
-        let asked = input.steer * lock;
+        // Steering: the stick asks for a share of the tightest turn, the
+        // countersteer assist turns the wheels toward where the car is going.
+        // The rack follows the stick at a speed-dependent rate.
+        let time = spec.steer_time * (v_forward.abs() / (100.0 / 3.6)).min(2.0);
+        let rate = if input.steer.abs() < state.steer.abs() || input.steer * state.steer < 0.0 { 2.0 } else { 1.0 } / time.max(0.01);
+        state.steer += (input.steer - state.steer).clamp(-rate * dt, rate * dt);
+        let (asked, asked_yaw) = spec.steer_for(state.steer, v_forward);
         let assist = if v_forward > 0.0 { spec.countersteer * state.body_slip } else { 0.0 };
         let full = spec.steer_lock_deg.to_radians();
         let steer = (asked + assist).clamp(-full, full);
@@ -772,28 +812,26 @@ pub fn drive(
                 continue;
             }
             state.last_slip = state.body_slip;
-            // Yaw stability: the yaw rate the steering asks for, from the
-            // bicycle model and capped by what the tyres can hold. Only
-            // rotation beyond that, in the same direction, is damped.
-            let limit = spec.grip * g / v_forward.abs().max(1.0);
-            let target = (-v_forward * asked.tan() / spec.wheelbase).clamp(-limit, limit);
+            // Yaw stability: the car turns as fast as the stick asks for.
+            // Rotation beyond that, in the same direction, is damped hard,
+            // which is what keeps the car from swinging past the turn;
+            // rotation short of it is helped along, more gently.
+            let target = asked_yaw;
             state.yaw_target = target;
             let excess = state.yaw_rate - target;
             let handbrake = if input.handbrake > 0.5 { 0.2 } else { 1.0 };
             let fade = ((v_forward.abs() - 3.0) / 7.0).clamp(0.0, 1.0);
-            let mut yaw_accel = 0.0;
-            if excess * state.yaw_rate > 0.0 {
-                yaw_accel -= excess * 6.0;
-            }
+            let gain = if excess * state.yaw_rate > 0.0 { YAW_GAIN * spec.yaw_stability } else { YAW_GAIN * spec.turn_in };
+            let mut yaw_accel = -excess * gain;
             // And body slip beyond a few degrees, outside a drift, is
             // turned back: what stops a slow spin after lifting mid-corner.
             let allow = 4f32.to_radians();
             let beyond = state.body_slip - state.body_slip.clamp(-allow, allow);
             if beyond != 0.0 {
                 let growing = if slip_rate * beyond > 0.0 { slip_rate } else { 0.0 };
-                yaw_accel -= 25.0 * beyond + 6.0 * growing;
+                yaw_accel -= (25.0 * beyond + 6.0 * growing) * spec.slip_stability;
             }
-            forces.apply_torque(up * yaw_accel * spec.yaw_stability * inertia.y * handbrake * fade);
+            forces.apply_torque(up * yaw_accel * inertia.y * handbrake * fade);
         }
     }
 }

@@ -83,6 +83,10 @@ fn main() {
         bench::laps(&starting_spec(args.get(1).map(String::as_str)));
         return;
     }
+    if args.first().map(String::as_str) == Some("bench-steer") {
+        bench::steering(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
     if args.first().map(String::as_str) == Some("bench-wall") {
         bench::walls(&starting_spec(args.get(1).map(String::as_str)));
         return;

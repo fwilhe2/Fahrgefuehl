@@ -647,3 +647,42 @@ pub fn replay(spec: &CarSpec, path: &std::path::Path) {
     println!("  top {:.0} km/h   worst body slip {:.0}°   walls touched {}   ends at {:.0},{:.0} at {:.0} km/h{}",
         kmh(top), slip, walls, end.position.x, end.position.z, kmh(end.state_speed), laps);
 }
+
+/// Steering response: a step of the stick at speed, held, then released.
+/// How fast the car answers, how far it turns for how much stick, and
+/// how cleanly it lets go.
+pub fn steering(spec: &CarSpec) {
+    println!("\nsteering: stick stepped at t=0, held 3 s, released; speed held");
+    println!("  km/h  stick   yaw °/s  lat g  radius m   63% in  90% in  overshoot   body°   straight after");
+    for speed_kmh in [60.0, 100.0, 150.0, 200.0] {
+        let v = speed_kmh / 3.6;
+        for stick in [0.25, 0.5, 1.0] {
+            let mut sim = Sim::new(spec, v);
+            sim.trace = tracing(&format!("steer{speed_kmh:.0}-{stick}"));
+            let mut trace = Vec::new();
+            let mut body = 0.0f32;
+            let mut straight = None;
+            while sim.t < 6.0 {
+                let steer = if sim.t < 3.0 { stick } else { 0.0 };
+                let input = sim.cruise(v, steer);
+                let s = sim.step(input);
+                if sim.t < 3.0 {
+                    trace.push((sim.t, -s.yaw_rate, s.lat_g, s.state_speed));
+                    body = body.max(s.body_slip.abs());
+                } else if straight.is_none() && s.yaw_rate.abs() < 1.0 && s.body_slip.abs() < 0.5 {
+                    straight = Some(sim.t - 3.0);
+                }
+            }
+            let late: Vec<_> = trace.iter().filter(|p| p.0 > 2.0).collect();
+            let yaw = late.iter().map(|p| p.1).sum::<f32>() / late.len() as f32;
+            let lat = late.iter().map(|p| p.2.abs()).sum::<f32>() / late.len() as f32;
+            let speed = late.iter().map(|p| p.3).sum::<f32>() / late.len() as f32;
+            let reach = |share: f32| trace.iter().find(|p| p.1 >= share * yaw).map(|p| p.0);
+            let peak = trace.iter().map(|p| p.1).fold(0.0f32, f32::max);
+            let fmt = |t: Option<f32>| t.map_or("  -  ".into(), |t| format!("{t:.2} s"));
+            println!("  {:>4.0}  {:>5.2}   {:>7.1}  {:>5.2}  {:>8.0}   {}  {}   {:>6.0}%   {:>5.1}   {}",
+                speed_kmh, stick, yaw, lat, speed / yaw.to_radians().max(1e-3), fmt(reach(0.63)), fmt(reach(0.9)),
+                (peak / yaw - 1.0) * 100.0, body, fmt(straight));
+        }
+    }
+}

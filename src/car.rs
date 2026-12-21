@@ -18,6 +18,8 @@ use avian3d::{dynamics::rigid_body::forces::ForcesItem, prelude::*};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::textures::noise;
+
 /// Physics rate, Hz.
 pub const PHYSICS_HZ: f64 = 120.0;
 /// The strut's ray starts this far above full bump, m.
@@ -36,6 +38,11 @@ const BUMP_STOP_PART: f32 = 0.3;
 /// stop any slide dead, where a real tyre's force needs half a metre of
 /// rolling to build up.
 const GRIP_LOAD_MAX: f32 = 3.0;
+/// On grass: the share of the grip that is left, the rolling resistance
+/// on top (g), and how uneven it is, m.
+const MEADOW_GRIP: f32 = 0.62;
+const MEADOW_DRAG: f32 = 0.07;
+const MEADOW_ROUGH: f32 = 0.030;
 /// How much of the drag a full slipstream takes away.
 const DRAFT_HELPS: f32 = 0.45;
 /// Boost earned per second: just driving, in a full slide, in a full
@@ -55,6 +62,9 @@ const WALL_SCRUB: f32 = 0.3;
 const WALL_BOUNCE: f32 = 0.15;
 const WALL_BOUNCE_MAX: f32 = 2.0;
 const WALL_ALIGN_TIME: f32 = 0.5;
+/// Leaning on a wall turns the car's nose along it, by this share of the
+/// angle, rad/s per step.
+const WALL_NUDGE: f32 = 0.35;
 /// Below this speed slip angles are measured against it instead, m/s.
 const SLIP_SPEED_FLOOR: f32 = 1.0;
 
@@ -390,9 +400,24 @@ pub struct CarInput {
     pub reset: bool,
 }
 
+/// Ground that is grass, all but the paved part of it (x and z from and
+/// to): less grip, more drag, uneven.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Meadow {
+    pub paved: (Vec2, Vec2),
+}
+
+impl Meadow {
+    fn grows(&self, at: Vec2) -> bool {
+        at.cmplt(self.paved.0).any() || at.cmpgt(self.paved.1).any()
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct WheelState {
     pub grounded: bool,
+    /// On grass or earth, not on a road.
+    pub soft: bool,
     /// Above ride height, m (positive: compressed).
     pub compression: f32,
     /// N.
@@ -461,6 +486,8 @@ pub struct CarState {
     bumped: bool,
     pub wall_hits: u32,
     pub wall_hit: f32,
+    /// Which side the wall is on: 1 right, −1 left.
+    pub wall_side: f32,
     /// Boost in store, 0 to 1; whether it is burning; and how much of
     /// another car's slipstream this one is in, 0 to 1 (set by `race`).
     pub boost: f32,
@@ -495,6 +522,7 @@ impl Default for CarState {
             bumped: false,
             wall_hits: 0,
             wall_hit: 0.0,
+            wall_side: 1.0,
             boost: 0.3,
             boosting: false,
             draft: 0.0,
@@ -571,6 +599,7 @@ pub fn drive(
     spatial: SpatialQuery,
     collisions: Collisions,
     bodies: Query<&RigidBody>,
+    meadows: Query<&Meadow>,
     mut cars: Query<(Entity, &CarSpec, &CarInput, &mut CarState, Forces)>,
 ) {
     let dt = time.delta_secs();
@@ -643,8 +672,15 @@ pub fn drive(
                 Some(hit) => {
                     // A triangle seen from below gives its normal downward.
                     let normal = if hit.normal.dot(up) < 0.0 { -hit.normal } else { hit.normal };
+                    let contact = anchor - up * hit.distance;
                     compression[i] = rest - hit.distance;
-                    contacts[i] = Some((anchor - up * hit.distance, normal));
+                    state.wheels[i].soft = meadows.get(hit.entity).is_ok_and(|m| m.grows(contact.xz()));
+                    if state.wheels[i].soft {
+                        // Uneven: tufts and ruts under the tyre.
+                        let p = contact.xz() * 0.55;
+                        compression[i] += MEADOW_ROUGH * (noise(p.x, p.y, 0, 7) + noise(p.x * 2.7, p.y * 2.7, 0, 8) - 1.0);
+                    }
+                    contacts[i] = Some((contact, normal));
                     // From the strut's own velocity against the surface it
                     // stands on: right from the first step of a landing, and
                     // without the spikes a difference of ray lengths has
@@ -704,6 +740,7 @@ pub fn drive(
             state_wheel.compression = compression[i];
             let Some((contact, normal)) = contacts[i] else {
                 state_wheel.grounded = false;
+                state_wheel.soft = false;
                 state_wheel.load = 0.0;
                 state_wheel.usage = 0.0;
                 state_wheel.force = Vec3::ZERO;
@@ -727,6 +764,9 @@ pub fn drive(
             if !front {
                 mu *= spec.grip_rear;
             }
+            if state_wheel.soft {
+                mu *= MEADOW_GRIP;
+            }
             let limit = mu * grip_load;
 
             // Side force from the slip angle; never more than stops the
@@ -745,6 +785,9 @@ pub fn drive(
             f_long = f_long.clamp(-limit * spec.traction_limit, limit * spec.traction_limit);
             let brake_share = if front { spec.brake_bias } else { 1.0 - spec.brake_bias } * 0.5;
             let mut resist = brake * spec.brake_g * spec.mass * 9.81 * brake_share + spec.rolling_resistance * grip_load;
+            if state_wheel.soft {
+                resist += MEADOW_DRAG * grip_load;
+            }
             if !front && input.handbrake > 0.5 {
                 resist += 0.8 * limit;
             }
@@ -894,6 +937,8 @@ fn wall_glance(entity: Entity, collisions: &Collisions, bodies: &Query<&RigidBod
     let touching = out != Vec3::ZERO;
     if touching {
         let out = Vec3::new(out.x, 0.0, out.z).normalize_or_zero();
+        let rotation: Quat = forces.rotation();
+        state.wall_side = if (rotation * Vec3::X).dot(out) > 0.0 { -1.0 } else { 1.0 };
         let velocity = forces.linear_velocity();
         if !state.on_wall {
             // The impact: what the car was doing the step before.
@@ -911,9 +956,15 @@ fn wall_glance(entity: Entity, collisions: &Collisions, bodies: &Query<&RigidBod
             let turn = forward.cross(travel).y.atan2(forward.dot(travel));
             forces.angular_velocity_mut().y = turn / WALL_ALIGN_TIME;
         } else {
-            // Scraping along: no grinding spin.
+            // Scraping along: no grinding spin, and the nose is turned out
+            // of the wall, so leaning on it slides instead of digging in.
             let spin = forces.angular_velocity();
-            forces.angular_velocity_mut().y = spin.y * 0.9;
+            let forward = (rotation * Vec3::NEG_Z).with_y(0.0).normalize_or_zero();
+            let into = -forward.dot(out);
+            let along = (forward + out * into).normalize_or_zero();
+            let turn = forward.cross(along).y;
+            let nudge = if into > 0.0 && into < 0.85 { turn * WALL_NUDGE } else { 0.0 };
+            forces.angular_velocity_mut().y = spin.y * 0.9 + nudge;
         }
     }
     state.on_wall = touching;

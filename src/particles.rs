@@ -1,0 +1,298 @@
+//! Smoke, dust, sparks and exhaust flames: flat soft discs turned to the
+//! camera, all in two meshes rebuilt each frame, one mixed over the
+//! picture and one added to it.
+
+use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude::*};
+
+use crate::{
+    car::{CarSpec, CarState},
+    shapes::Shape,
+    textures,
+};
+use avian3d::prelude::LinearVelocity;
+
+#[derive(Clone, Copy)]
+struct Particle {
+    at: Vec3,
+    velocity: Vec3,
+    age: f32,
+    life: f32,
+    /// Size at birth and at the end, m.
+    size: (f32, f32),
+    color: Vec3,
+    alpha: f32,
+    /// Slowed by the air, 1/s, and pulled down, m/s².
+    drag: f32,
+    fall: f32,
+    /// Added light, not mixed over.
+    glows: bool,
+    /// Drawn out along its way, s.
+    streak: f32,
+    turn: f32,
+}
+
+const MOST: usize = 700;
+
+#[derive(Resource)]
+pub struct Particles {
+    all: Vec<Particle>,
+    seed: u32,
+    smoke: Handle<Mesh>,
+    glow: Handle<Mesh>,
+}
+
+/// What each car still owes and did last, for particles.
+#[derive(Component, Default)]
+struct Emits {
+    owed: [f32; 4],
+    sparks: f32,
+    flame: f32,
+    gear: i32,
+    pop: f32,
+}
+
+pub struct ParticlePlugin;
+
+impl Plugin for ParticlePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, setup).add_systems(Update, equip).add_systems(PostUpdate, (emit, fly).chain().after(TransformSystems::Propagate));
+    }
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let puff = images.add(puff_texture());
+    let spot = images.add(spot_texture());
+    let material = |texture: Handle<Image>, mode: AlphaMode| StandardMaterial {
+        base_color_texture: Some(texture),
+        alpha_mode: mode,
+        unlit: true,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    };
+    let (smoke, glow) = (meshes.add(empty()), meshes.add(empty()));
+    for (mesh, material) in [(smoke.clone(), material(puff, AlphaMode::Blend)), (glow.clone(), material(spot, AlphaMode::Add))] {
+        commands.spawn((Name::new("Particles"), Mesh3d(mesh), MeshMaterial3d(materials.add(material)), Transform::default(), NoFrustumCulling, NotShadowCaster));
+    }
+    commands.insert_resource(Particles { all: Vec::new(), seed: 1, smoke, glow });
+}
+
+/// A mesh needs something in it: one triangle of no size.
+fn empty() -> Mesh {
+    let mut shape = Shape::default();
+    shape.quad([Vec3::ZERO; 4], Vec3::ZERO);
+    shape.mesh()
+}
+
+/// A ragged soft puff.
+fn puff_texture() -> Image {
+    textures::tiling(128, true, |x, y| {
+        let p = Vec2::new(x as f32, y as f32) / 64.0 - 1.0 + 1.0 / 128.0;
+        let ragged = 0.62 + 0.75 * (textures::fbm(p.x * 2.6 + 9.0, p.y * 2.6 + 9.0, 0, 4, 201) - 0.25);
+        let d = (1.0 - p.length()).clamp(0.0, 1.0);
+        let soft = d * d * (3.0 - 2.0 * d);
+        let light = 0.86 + 0.24 * (textures::fbm(p.x * 2.0 + 3.0, p.y * 2.0, 0, 3, 202) - 0.2 * p.y - 0.3);
+        [light, light, light, (soft * ragged * 1.5).min(1.0)]
+    })
+}
+
+fn spot_texture() -> Image {
+    textures::tiling(64, true, |x, y| {
+        let p = Vec2::new(x as f32, y as f32) / 32.0 - 1.0 + 1.0 / 64.0;
+        let d = (1.0 - p.length()).clamp(0.0, 1.0);
+        [1.0, 1.0, 1.0, d * d]
+    })
+}
+
+fn equip(mut commands: Commands, cars: Query<Entity, (With<LinearVelocity>, With<CarState>, Without<Emits>)>) {
+    for car in &cars {
+        commands.entity(car).insert(Emits::default());
+    }
+}
+
+impl Particles {
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.seed >> 8) as f32 / 16_777_216.0
+    }
+
+    /// Anywhere within a unit cube around nothing.
+    fn jitter(&mut self) -> Vec3 {
+        Vec3::new(self.random(), self.random(), self.random()) * 2.0 - 1.0
+    }
+
+    fn add(&mut self, p: Particle) {
+        if self.all.len() < MOST {
+            self.all.push(p);
+        }
+    }
+}
+
+fn emit(
+    time: Res<Time>,
+    mut particles: ResMut<Particles>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut cars: Query<(&CarSpec, &CarState, &GlobalTransform, &LinearVelocity, &mut Emits)>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let eye = camera.translation();
+    for (spec, state, transform, velocity, mut emits) in &mut cars {
+        let at = transform.translation();
+        if at.distance_squared(eye) > 220.0 * 220.0 {
+            continue;
+        }
+        let v = velocity.0;
+        for i in 0..4 {
+            let wheel = &state.wheels[i];
+            let slide = wheel.sliding(spec);
+            // Tyre smoke on the road, dust and dirt off it.
+            let strength = if !wheel.grounded {
+                0.0
+            } else if wheel.soft {
+                ((state.speed.abs() - 4.0) / 20.0).clamp(0.0, 0.7) + 0.6 * slide
+            } else if slide > 0.25 && state.speed.abs() > 3.0 {
+                slide
+            } else {
+                0.0
+            };
+            if strength <= 0.0 {
+                emits.owed[i] = 0.0;
+                continue;
+            }
+            emits.owed[i] += dt * 34.0 * strength;
+            while emits.owed[i] >= 1.0 {
+                emits.owed[i] -= 1.0;
+                let (j, r, s) = (particles.jitter(), particles.random(), particles.random());
+                let from = transform.transform_point(wheel.contact) + Vec3::Y * 0.16 + j * 0.1;
+                let soft = wheel.soft;
+                particles.add(Particle {
+                    at: from,
+                    velocity: v * 0.32 + j * 1.3 + Vec3::Y * 0.7,
+                    age: 0.0,
+                    life: if soft { 0.9 + 0.8 * r } else { 1.1 + 1.2 * r },
+                    size: (0.45, if soft { 2.4 } else { 3.4 } + s),
+                    color: if soft { Vec3::new(0.42, 0.33, 0.20) } else { Vec3::new(0.80, 0.80, 0.82) },
+                    alpha: if soft { 0.42 } else { 0.18 + 0.24 * slide },
+                    drag: 2.2,
+                    fall: if soft { 0.6 } else { -0.5 },
+                    glows: false,
+                    streak: 0.0,
+                    turn: r * std::f32::consts::TAU,
+                });
+            }
+        }
+        // Sparks where steel meets concrete.
+        if state.on_wall && state.speed.abs() > 8.0 {
+            emits.sparks += dt * (state.speed.abs() * 3.5).min(160.0);
+            let right = transform.right().as_vec3();
+            while emits.sparks >= 1.0 {
+                emits.sparks -= 1.0;
+                let (j, r) = (particles.jitter(), particles.random());
+                let side = state.wall_side;
+                let from = transform.transform_point(Vec3::new(side * 0.95, -0.25 + 0.2 * j.y, j.z * 1.9));
+                particles.add(Particle {
+                    at: from,
+                    velocity: v * (0.55 + 0.4 * r) - right * side * (1.0 + 3.0 * r) + j * 1.6 + Vec3::Y * (1.0 + 2.4 * r),
+                    age: 0.0,
+                    life: 0.25 + 0.5 * r,
+                    size: (0.030, 0.012),
+                    color: Vec3::new(14.0, 7.0, 2.0),
+                    alpha: 1.0,
+                    drag: 0.8,
+                    fall: 9.8,
+                    glows: true,
+                    streak: 0.022,
+                    turn: 0.0,
+                });
+            }
+        }
+        // Flames from the pipes: blue with boost, a pop with an upshift.
+        if state.gear > emits.gear && emits.gear > 0 && state.throttle > 0.7 {
+            emits.pop = 0.07;
+        }
+        emits.gear = state.gear;
+        emits.pop = (emits.pop - dt).max(0.0);
+        if state.boosting || emits.pop > 0.0 {
+            emits.flame += dt * if state.boosting { 110.0 } else { 160.0 };
+            while emits.flame >= 1.0 {
+                emits.flame -= 1.0;
+                for side in [-1.0f32, 1.0] {
+                    let (j, r) = (particles.jitter(), particles.random());
+                    let road = spec.mount(0).y - spec.wheel_radius;
+                    let from = transform.transform_point(Vec3::new(side * 0.57, road + 0.455, 2.24)) + j * 0.015;
+                    let back = transform.back().as_vec3();
+                    let color = if state.boosting { Vec3::new(1.2, 3.2, 9.0).lerp(Vec3::new(5.0, 4.0, 6.0), r * r) } else { Vec3::new(8.0, 3.6, 0.9) };
+                    particles.add(Particle {
+                        at: from,
+                        velocity: v + back * (6.0 + 5.0 * r) + j * 0.35,
+                        age: 0.0,
+                        life: 0.05 + 0.07 * r,
+                        size: (0.17, 0.05),
+                        color,
+                        alpha: 0.75,
+                        drag: 0.0,
+                        fall: -1.0,
+                        glows: true,
+                        streak: 0.0,
+                        turn: 0.0,
+                    });
+                }
+            }
+        } else {
+            emits.flame = 0.0;
+        }
+    }
+}
+
+/// Moves them on and draws them.
+fn fly(time: Res<Time>, mut particles: ResMut<Particles>, camera: Single<&GlobalTransform, With<Camera3d>>, mut meshes: ResMut<Assets<Mesh>>, mut blank: Local<bool>) {
+    let dt = time.delta_secs();
+    let particles = &mut *particles;
+    particles.all.retain_mut(|p| {
+        p.age += dt;
+        p.velocity *= (-p.drag * dt).exp();
+        p.velocity.y -= p.fall * dt;
+        p.at += p.velocity * dt;
+        if p.glows && p.at.y < 0.05 && p.velocity.y < 0.0 {
+            p.velocity.y *= -0.4;
+        }
+        p.age < p.life
+    });
+    if particles.all.is_empty() && *blank {
+        return;
+    }
+    *blank = particles.all.is_empty();
+    let eye = camera.translation();
+    // Far ones first, so near ones mix over them.
+    particles.all.sort_by(|a, b| b.at.distance_squared(eye).total_cmp(&a.at.distance_squared(eye)));
+    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    let (mut smoke, mut glow) = (Shape::default(), Shape::default());
+    for p in &particles.all {
+        let t = p.age / p.life;
+        let size = p.size.0 + (p.size.1 - p.size.0) * t.sqrt();
+        let (x, y) = if p.streak > 0.0 {
+            let toward = (p.at - eye).normalize_or(Vec3::Z);
+            let along = p.velocity * p.streak;
+            (along.cross(toward).normalize_or(right) * size, along + along.normalize_or(up) * size)
+        } else {
+            let (sin, cos) = (p.turn + t * 0.7).sin_cos();
+            ((right * cos + up * sin) * size * 0.5, (up * cos - right * sin) * size * 0.5)
+        };
+        // Quickly in, slowly out; and thin close to the camera.
+        let near = ((p.at.distance(eye) - 0.8) / 2.0).clamp(0.0, 1.0);
+        let alpha = p.alpha * (t * 12.0).min(1.0) * (1.0 - t) * near;
+        let shape = if p.glows { &mut glow } else { &mut smoke };
+        let from = shape.positions.len();
+        shape.quad([p.at - x - y, p.at + x - y, p.at + x + y, p.at - x + y], p.color);
+        for c in &mut shape.colors[from..] {
+            c[3] = alpha;
+        }
+    }
+    for (shape, handle) in [(smoke, &particles.smoke), (glow, &particles.glow)] {
+        let mesh = if shape.is_empty() { empty() } else { shape.mesh() };
+        let _ = meshes.insert(handle.id(), mesh);
+    }
+}

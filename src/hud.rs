@@ -61,6 +61,9 @@ struct FieldText;
 struct ListText(usize);
 
 #[derive(Component)]
+struct ListRow(usize);
+
+#[derive(Component)]
 struct TimesText;
 
 #[derive(Component)]
@@ -135,7 +138,7 @@ fn setup(mut commands: Commands, circuit: Res<Circuit>, mut images: ResMut<Asset
             row.spawn((FieldText, words(20.0, UI_DIM), Node { margin: UiRect::bottom(px(9)), ..default() }));
         });
         for k in 0..6 {
-            column.spawn((ListText(k), words(15.0, UI_DIM)));
+            column.spawn((ListRow(k), Node { padding: UiRect::axes(px(7), px(2)), ..default() }, BackgroundColor(UI_PANEL), Visibility::Hidden)).with_child((ListText(k), words(15.0, UI_DIM)));
         }
     });
 
@@ -275,6 +278,7 @@ fn standings(
     mut place: Single<&mut Text, (With<PlaceText>, Without<FieldText>, Without<ListText>)>,
     mut field: Single<&mut Text, (With<FieldText>, Without<ListText>)>,
     mut list: Query<(&ListText, &mut Text, &mut TextColor)>,
+    mut rows: Query<(&ListRow, &mut Visibility)>,
     circuit: Res<Circuit>,
 ) {
     let mut order: Vec<_> = racers.iter().collect();
@@ -287,6 +291,9 @@ fn standings(
     } else {
         put(&mut place, String::new());
         put(&mut field, String::new());
+    }
+    for (ListRow(k), mut shown) in &mut rows {
+        shown.set_if_neq(if *k < order.len() { Visibility::Inherited } else { Visibility::Hidden });
     }
     for (ListText(k), mut text, mut color) in &mut list {
         let Some((racer, you)) = order.get(*k) else {
@@ -379,7 +386,9 @@ fn middle(
     let line = if drifts.points > 60.0 {
         let factor = drifts.factor();
         let times = if factor > 1.0 { format!("  x{factor:.1}") } else { String::new() };
-        format!("{:.0}{times}\n{:.0} deg", drifts.points, state.body_slip.abs().to_degrees())
+        let slip = state.body_slip.abs().to_degrees();
+        let angle = if slip > 5.0 { format!("\n{slip:.0} deg") } else { String::new() };
+        format!("{:.0}{times}{angle}", drifts.points)
     } else {
         String::new()
     };

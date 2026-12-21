@@ -1,12 +1,14 @@
-//! What makes driving feel like more than numbers: skid marks, tyre smoke,
-//! the body leaning a little more than the physics does, the camera
+//! What makes driving feel like more than numbers: skid marks, the body
+//! leaning a little more than the physics does, the camera
 //! shaking on knocks, and the gamepad rumbling. None of it touches the
 //! physics.
 
 use std::time::Duration;
 
+use avian3d::prelude::LinearVelocity;
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::entity::EntityHashMap,
     input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -26,7 +28,7 @@ impl Plugin for JuicePlugin {
         app.init_resource::<Knocks>()
             .init_resource::<Skids>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (knocks, lean, skid_marks, smoke, rumble).chain().after(TransformSystems::Propagate));
+            .add_systems(Update, (knocks, lean, skid_marks, rumble).chain().after(TransformSystems::Propagate));
     }
 }
 
@@ -53,7 +55,9 @@ fn knocks(time: Res<Time>, car: Single<&CarState, With<Player>>, mut knocks: Res
     knocks.seen = (state.thumps, state.wall_hits);
     knocks.level = (knocks.level * (-6.0 * dt).exp()).max(hit);
     shake.trauma = (shake.trauma - 1.4 * dt).max(0.0).max(hit).min(1.0);
-    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0);
+    // Speed, boost and rough ground buzz.
+    let rough = state.wheels.iter().any(|w| w.soft) as i32 as f32 * (state.speed.abs() / 25.0).min(1.0) * 1.4;
+    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0) + rough + state.boosting as i32 as f32 * 0.8;
 }
 
 /// The body leans and pitches with the g-forces, on top of what the
@@ -61,9 +65,11 @@ fn knocks(time: Res<Time>, car: Single<&CarState, With<Player>>, mut knocks: Res
 const LEAN_ROLL: f32 = 2.5;
 const LEAN_PITCH: f32 = 1.5;
 
-fn lean(time: Res<Time>, cars: Query<(&CarState, &Children)>, mut bodies: Query<&mut Transform, With<BodyLook>>, mut smooth: Local<Vec2>) {
+fn lean(time: Res<Time>, cars: Query<(Entity, &CarState, &Children)>, mut bodies: Query<&mut Transform, With<BodyLook>>, mut leans: Local<EntityHashMap<Vec2>>) {
     let k = 1.0 - (-8.0 * time.delta_secs()).exp();
-    for (state, children) in &cars {
+    leans.retain(|car, _| cars.contains(*car));
+    for (car, state, children) in &cars {
+        let smooth = leans.entry(car).or_default();
         *smooth = smooth.lerp(state.accel, k);
         for child in children.iter() {
             if let Ok(mut transform) = bodies.get_mut(child) {
@@ -84,8 +90,6 @@ const SKID_WIDTH: f32 = 0.24;
 #[derive(Resource, Default)]
 struct Skids {
     material: Handle<StandardMaterial>,
-    smoke: Vec<Handle<StandardMaterial>>,
-    puff: Handle<Mesh>,
     /// The mesh being added to: its entity, and what goes in it.
     current: Option<(Entity, Handle<Mesh>)>,
     positions: Vec<[f32; 3]>,
@@ -93,13 +97,10 @@ struct Skids {
     /// Older meshes, oldest first.
     done: Vec<Entity>,
     /// Each wheel's last cross-section, while it is marking.
-    last: [Option<(Vec3, Vec3, f32)>; 4],
-    /// Smoke to emit, carried between frames.
-    owed: [f32; 4],
-    puffs: usize,
+    last: EntityHashMap<[Option<(Vec3, Vec3, f32)>; 4]>,
 }
 
-fn setup(mut skids: ResMut<Skids>, mut materials: ResMut<Assets<StandardMaterial>>, mut meshes: ResMut<Assets<Mesh>>) {
+fn setup(mut skids: ResMut<Skids>, mut materials: ResMut<Assets<StandardMaterial>>) {
     skids.material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         alpha_mode: AlphaMode::Blend,
@@ -107,45 +108,33 @@ fn setup(mut skids: ResMut<Skids>, mut materials: ResMut<Assets<StandardMaterial
         depth_bias: 50.0,
         ..default()
     });
-    // Smoke thins as it ages: a material per step of that.
-    skids.smoke = (0..8)
-        .map(|k| {
-            let alpha = 0.32 * (1.0 - k as f32 / 8.0);
-            materials.add(StandardMaterial {
-                base_color: Color::srgba(0.86, 0.86, 0.84, alpha),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            })
-        })
-        .collect();
-    skids.puff = meshes.add(Sphere::new(0.5).mesh().ico(2).unwrap());
 }
-
 
 fn skid_marks(
     mut commands: Commands,
-    cars: Query<(&CarSpec, &CarState, &GlobalTransform)>,
+    cars: Query<(Entity, &CarSpec, &CarState, &GlobalTransform), With<LinearVelocity>>,
     mut skids: ResMut<Skids>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let skids = &mut *skids;
     let mut added = false;
-    for (spec, state, transform) in &cars {
+    skids.last.retain(|car, _| cars.contains(*car));
+    for (car, spec, state, transform) in &cars {
+        let last = skids.last.entry(car).or_default();
         let up = transform.up().as_vec3();
         for i in 0..4 {
             let w = &state.wheels[i];
             let strength = w.sliding(spec).max(if state.speed.abs() > 2.0 && i >= 2 && state.rear_grip < 0.5 { 0.6 } else { 0.0 });
-            if strength <= 0.05 || state.speed.abs() < 1.0 {
-                skids.last[i] = None;
+            if strength <= 0.05 || w.soft || state.speed.abs() < 1.0 {
+                last[i] = None;
                 continue;
             }
             let centre = transform.transform_point(w.contact) + up * 0.02;
-            let travel = (centre - skids.last[i].map_or(centre, |l| (l.0 + l.1) / 2.0)).normalize_or(transform.forward().as_vec3());
+            let travel = (centre - last[i].map_or(centre, |l| (l.0 + l.1) / 2.0)).normalize_or(transform.forward().as_vec3());
             let across = travel.cross(up).normalize_or_zero() * SKID_WIDTH / 2.0;
             let (a, b) = (centre - across, centre + across);
             let alpha = 0.55 * strength;
-            if let Some((la, lb, lalpha)) = skids.last[i] {
+            if let Some((la, lb, lalpha)) = last[i] {
                 // Skip a frame's worth that is too short to see.
                 if (centre - (la + lb) / 2.0).length() < 0.15 {
                     continue;
@@ -156,7 +145,7 @@ fn skid_marks(
                 }
                 added = true;
             }
-            skids.last[i] = Some((a, b, alpha));
+            last[i] = Some((a, b, alpha));
         }
     }
     if !added {
@@ -188,68 +177,6 @@ fn skid_marks(
         if skids.done.len() > SKID_CHUNKS {
             let oldest = skids.done.remove(0);
             commands.entity(oldest).despawn();
-        }
-    }
-}
-
-#[derive(Component)]
-struct Puff {
-    age: f32,
-    life: f32,
-    velocity: Vec3,
-}
-
-const MAX_PUFFS: usize = 260;
-
-fn smoke(
-    time: Res<Time>,
-    mut commands: Commands,
-    cars: Query<(&CarSpec, &CarState, &GlobalTransform, &avian3d::prelude::LinearVelocity)>,
-    mut puffs: Query<(Entity, &mut Puff, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut skids: ResMut<Skids>,
-    mut seed: Local<u32>,
-) {
-    let dt = time.delta_secs();
-    let mut random = || {
-        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (*seed >> 8) as f32 / 16_777_216.0
-    };
-    for (entity, mut puff, mut transform, mut material) in &mut puffs {
-        puff.age += dt;
-        if puff.age >= puff.life {
-            commands.entity(entity).despawn();
-            skids.puffs = skids.puffs.saturating_sub(1);
-            continue;
-        }
-        let t = puff.age / puff.life;
-        puff.velocity *= (-2.0 * dt).exp();
-        transform.translation += (puff.velocity + Vec3::Y * 0.5) * dt;
-        transform.scale = Vec3::splat(0.5 + 2.6 * t.sqrt());
-        let step = ((t * skids.smoke.len() as f32) as usize).min(skids.smoke.len() - 1);
-        if material.0 != skids.smoke[step] {
-            material.0 = skids.smoke[step].clone();
-        }
-    }
-    for (spec, state, transform, velocity) in &cars {
-        for i in 0..4 {
-            let strength = state.wheels[i].sliding(spec);
-            if strength < 0.3 || state.speed.abs() < 3.0 {
-                skids.owed[i] = 0.0;
-                continue;
-            }
-            skids.owed[i] += dt * 28.0 * strength;
-            while skids.owed[i] >= 1.0 && skids.puffs < MAX_PUFFS {
-                skids.owed[i] -= 1.0;
-                skids.puffs += 1;
-                let at = transform.transform_point(state.wheels[i].contact) + Vec3::Y * 0.3;
-                let jitter = Vec3::new(random() - 0.5, random() * 0.5, random() - 0.5);
-                commands.spawn((
-                    Puff { age: 0.0, life: 1.2 + 0.8 * random(), velocity: velocity.0 * 0.35 + jitter * 2.0 },
-                    Mesh3d(skids.puff.clone()),
-                    MeshMaterial3d(skids.smoke[0].clone()),
-                    Transform::from_translation(at).with_scale(Vec3::splat(0.5)),
-                ));
-            }
         }
     }
 }

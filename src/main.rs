@@ -12,6 +12,8 @@ mod game;
 mod hud;
 mod juice;
 mod letters;
+mod loading;
+mod particles;
 mod race;
 mod replay;
 mod roadside;
@@ -146,14 +148,14 @@ fn main() {
         scenery::SceneryPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
+        loading::LoadingPlugin,
         sound::SoundPlugin,
         juice::JuicePlugin,
+        particles::ParticlePlugin,
         replay::ReplayPlugin,
-        game::GamePlugin,
-        score::ScorePlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins(roadside::RoadsideVisuals)
+    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin))
     .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
         track::spawn_ground(&mut commands);
         track::spawn_features(&mut commands);

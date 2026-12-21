@@ -10,10 +10,11 @@ use avian3d::prelude::*;
 use bevy::{math::Affine2, prelude::*};
 
 use crate::{
-    car::Layer,
+    car::{Layer, Meadow},
     circuit::{Circuit, STEP, WIDTH},
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
+    track::Piece,
 };
 
 /// The land's mesh: a square this far out, in cells of this size, m.
@@ -23,7 +24,6 @@ const CELL: f32 = 25.0;
 pub const APRON: (Vec2, Vec2) = (Vec2::new(-150.0, -1250.0), Vec2::new(175.0, 50.0));
 
 /// The parts that must stay flat: x and z from and to.
-#[derive(Resource, Clone)]
 struct Flats([(Vec2, Vec2); 2]);
 
 fn beyond(rect: &(Vec2, Vec2), p: Vec2) -> f32 {
@@ -57,7 +57,7 @@ pub struct SceneryPlugin;
 
 impl Plugin for SceneryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (land, trees));
+        app.add_systems(PostStartup, land).add_systems(Startup, trees);
     }
 }
 
@@ -77,6 +77,7 @@ fn land(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    ground: Query<(Entity, &Piece)>,
 ) {
     let flats = Flats::new(&circuit);
     let grass = materials.add(StandardMaterial {
@@ -91,7 +92,7 @@ fn land(
     let row = cells + 1;
     let heights: Vec<f32> = (0..row * row).map(|k| flats.height(Vec2::new(at(k % row), at(k / row)))).collect();
     let height = |i: i32, j: i32| heights[(j.clamp(0, cells) * row + i.clamp(0, cells)) as usize];
-    let (dry, green, dark) = (srgb(0.56, 0.54, 0.30), srgb(0.37, 0.47, 0.17), srgb(0.20, 0.29, 0.13));
+    let (dry, green, dark) = (srgb(0.55, 0.52, 0.33), srgb(0.38, 0.44, 0.22), srgb(0.21, 0.27, 0.15));
     let paved = |i: i32, j: i32| {
         let p = Vec2::new(at(i) + CELL / 2.0, at(j) + CELL / 2.0);
         p.cmpgt(APRON.0).all() && p.cmplt(APRON.1).all()
@@ -140,9 +141,14 @@ fn land(
         RigidBody::Static,
         Collider::trimesh(hill_corners, hills),
         CollisionLayers::new(Layer::Static, LayerMask::ALL),
+        Meadow { paved: APRON },
         Transform::default(),
     ));
-    commands.insert_resource(flats);
+    for (entity, piece) in &ground {
+        if matches!(piece, Piece::Ground) {
+            commands.entity(entity).insert(Meadow { paved: APRON });
+        }
+    }
 }
 
 /// Seven metres of grass: blades and clumps around white, for the land's
@@ -197,8 +203,57 @@ fn ball(detail: u32) -> (Vec<Vec3>, Vec<u32>) {
     (points, indices)
 }
 
+/// Sprays of leaves standing out of a lump: cards with a texture, so its
+/// edge is leaves, not a ball's.
+fn sprays(cards: &mut Shape, at: Vec3, size: Vec3, heart: Vec3, color: Vec3, count: i32, seed: u32) {
+    for k in 0..count {
+        let r = |n: u32| hash(k, n as i32, seed + 77);
+        // Spread evenly over the ball, but for its underside.
+        let y = 1.0 - 1.55 * (k as f32 + 0.5) / count as f32;
+        let a = k as f32 * 2.399_96 + r(0);
+        let level = (1.0 - y * y).max(0.0).sqrt();
+        let out = Vec3::new(level * a.cos(), y, level * a.sin());
+        let p = at + out * size * (0.86 + 0.16 * r(1));
+        let turn = Quat::from_rotation_arc(Vec3::Z, (out + Vec3::new(r(2) - 0.5, r(3) - 0.5, r(4) - 0.5) * 1.5).normalize()) * Quat::from_rotation_z(r(5) * TAU);
+        let half = size.x * (0.44 + 0.22 * r(6));
+        let (x, y2) = (turn * Vec3::X * half, turn * Vec3::Y * half);
+        let normal = (out * 0.7 + (p - heart).normalize_or(Vec3::Y) * 0.5 + Vec3::Y * 0.25).normalize();
+        let light = color * (0.72 + 0.34 * (y * 0.5 + 0.5) + 0.26 * (r(7) - 0.5));
+        let first = cards.positions.len() as u32;
+        for (c, uv) in [(-x - y2, (0.0, 1.0)), (x - y2, (1.0, 1.0)), (x + y2, (1.0, 0.0)), (y2 - x, (0.0, 0.0))] {
+            cards.vertex(p + c, normal, light, Vec2::from(uv));
+        }
+        cards.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+}
+
+/// A spray of leaves on nothing.
+fn spray_texture() -> Image {
+    const SIZE: usize = 128;
+    let leaves: Vec<(Vec2, f32, f32, f32)> = (0..46)
+        .map(|k| {
+            let r = |n: i32| hash(k, n, 401);
+            let (a, d) = (r(0) * TAU, 0.80 * r(1).sqrt());
+            (Vec2::from_angle(a) * d, a + (r(2) - 0.5) * 2.2, 0.17 + 0.09 * r(3), 0.74 + 0.36 * r(4))
+        })
+        .collect();
+    textures::tiling(SIZE, true, |x, y| {
+        let p = Vec2::new(x as f32, y as f32) / (SIZE as f32 / 2.0) - 1.0;
+        let hit = leaves.iter().rev().find_map(|&(at, turn, size, light)| {
+            let q = Vec2::from_angle(-turn).rotate(p - at) / size;
+            // A leaf: pointed at both ends, a rib down the middle.
+            let inside = q.x.abs() < 1.0 && q.y.abs() < 0.46 * (1.0 - q.x * q.x);
+            inside.then(|| light * if q.y.abs() < 0.05 { 0.86 } else { 1.0 } * (0.92 + 0.10 * q.y.signum()))
+        });
+        match hit {
+            Some(light) => [light, light, light * 0.92, 1.0],
+            None => [0.8, 0.8, 0.75, 0.0],
+        }
+    })
+}
+
 /// A broad-leaved tree.
-fn broadleaf(shape: &mut Shape, balls: &[(Vec<Vec3>, Vec<u32>); 2], at: Vec3, height: f32, seed: u32, fine: bool) {
+fn broadleaf(shape: &mut Shape, cards: &mut Shape, balls: &[(Vec<Vec3>, Vec<u32>); 2], at: Vec3, height: f32, seed: u32, fine: bool) {
     let r = |k: i32| hash(k, 5, seed);
     let trunk = height * 0.38;
     let bark = srgb(0.30, 0.24, 0.18);
@@ -207,14 +262,24 @@ fn broadleaf(shape: &mut Shape, balls: &[(Vec<Vec3>, Vec<u32>); 2], at: Vec3, he
     let heart = at + Vec3::Y * height * 0.58;
     let spread = height * 0.27;
     let ball = &balls[fine as usize];
-    leaves(shape, ball, heart + Vec3::Y * height * 0.10, Vec3::new(spread, height * 0.27, spread), heart, color, seed);
+    // Up close the lumps are the shade inside, the sprays the crown.
+    let (inner, inside) = if fine { (color * 0.62, 0.90) } else { (color, 1.0) };
+    let crown = Vec3::new(spread, height * 0.27, spread);
+    leaves(shape, ball, heart + Vec3::Y * height * 0.10, crown * inside, heart, inner, seed);
+    if fine {
+        sprays(cards, heart + Vec3::Y * height * 0.10, crown, heart, color, 26, seed);
+    }
     let lobes = if fine { 5 } else { 2 };
     for k in 0..lobes {
         let a = TAU * (k as f32 + 0.6 * r(10 + k)) / lobes as f32;
         let out = Vec3::new(a.cos(), 0.0, a.sin()) * spread * (0.62 + 0.3 * r(20 + k));
         let up = Vec3::Y * height * (0.16 * r(30 + k) - 0.07);
         let size = spread * (0.58 + 0.28 * r(40 + k));
-        leaves(shape, ball, heart + out + up, Vec3::new(size, size * 0.85, size), heart, color * (0.88 + 0.22 * r(50 + k)), seed + 1 + k as u32);
+        let (lobe, tint) = (Vec3::new(size, size * 0.85, size), 0.88 + 0.22 * r(50 + k));
+        leaves(shape, ball, heart + out + up, lobe * inside, heart, inner * tint, seed + 1 + k as u32);
+        if fine {
+            sprays(cards, heart + out + up, lobe, heart, color * tint, 17, seed + 1 + k as u32);
+        }
     }
 }
 
@@ -246,23 +311,38 @@ fn fir(shape: &mut Shape, at: Vec3, height: f32, seed: u32, fine: bool) {
     }
 }
 
-fn trees(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+/// The trees of one square of land.
+#[derive(Default)]
+struct Copse {
+    solid: Shape,
+    cards: Shape,
+    trunks: Vec<(Vec3, Quat, Collider)>,
+}
+
+fn trees(
+    mut commands: Commands,
+    circuit: Res<Circuit>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let flats = Flats::new(&circuit);
     let balls = [ball(0), ball(1)];
     // How far a point is from the road, coarsely: every 8 m of it.
     let road: Vec<Vec2> = circuit.samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos.xz()).collect();
     let taken = crate::roadside::taken(&circuit);
-    let mut chunks: HashMap<(i32, i32), Shape> = HashMap::new();
+    let mut chunks: HashMap<(i32, i32), Copse> = HashMap::new();
     let mut plant = |p: Vec2, seed: u32, from_road: f32| {
         let r = |k: i32| hash(k, 2, seed);
-        let fine = from_road < 90.0;
+        let fine = from_road < 70.0;
         let at = Vec3::new(p.x, flats.height(p) - 0.1, p.y);
-        let shape = chunks.entry(((p.x / 220.0).floor() as i32, (p.y / 220.0).floor() as i32)).or_default();
+        let copse = chunks.entry(((p.x / 160.0).floor() as i32, (p.y / 160.0).floor() as i32)).or_default();
+        copse.trunks.push((at + Vec3::Y * 1.5, Quat::IDENTITY, Collider::cylinder(0.32, 4.0)));
         // Firs keep together, higher up more of them.
         if noise(p.x / 120.0, p.y / 120.0, 0, 55) + at.y / 160.0 > 0.58 + 0.2 * (r(3) - 0.5) {
-            fir(shape, at, 9.0 + 9.0 * r(1), seed, fine);
+            fir(&mut copse.solid, at, 9.0 + 9.0 * r(1), seed, fine);
         } else {
-            broadleaf(shape, &balls, at, 7.0 + 6.5 * r(1), seed, fine);
+            broadleaf(&mut copse.solid, &mut copse.cards, &balls, at, 7.0 + 6.5 * r(1), seed, fine);
         }
     };
     // Two passes: near the circuit closely, the hills around more loosely.
@@ -292,7 +372,25 @@ fn trees(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asset
         }
     }
     let material = materials.add(StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.25, ..default() });
-    for shape in chunks.into_values() {
-        commands.spawn((Name::new("Trees"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(material.clone())));
+    let foliage = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(spray_texture())),
+        perceptual_roughness: 0.85,
+        reflectance: 0.25,
+        alpha_mode: AlphaMode::Mask(0.45),
+        cull_mode: None,
+        ..default()
+    });
+    for copse in chunks.into_values() {
+        commands.spawn((
+            Name::new("Trees"),
+            Mesh3d(meshes.add(copse.solid.mesh())),
+            MeshMaterial3d(material.clone()),
+            RigidBody::Static,
+            Collider::compound(copse.trunks),
+            CollisionLayers::new(Layer::Static, LayerMask::ALL),
+        ));
+        if !copse.cards.is_empty() {
+            commands.spawn((Name::new("Leaves"), Mesh3d(meshes.add(copse.cards.mesh())), MeshMaterial3d(foliage.clone())));
+        }
     }
 }

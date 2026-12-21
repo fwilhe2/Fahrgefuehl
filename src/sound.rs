@@ -90,7 +90,7 @@ impl Decodable for Synth {
 
 /// Whether this run should make any sound at all.
 pub fn wanted() -> bool {
-    std::env::var_os("RACING_SCREENSHOT").is_none() && std::env::var("RACING_SOUND").map_or(true, |v| v != "off")
+    std::env::var_os("RACING_SCREENSHOT").is_none() && std::env::var_os("RACING_TOUR").is_none() && std::env::var("RACING_SOUND").map_or(true, |v| v != "off")
 }
 
 /// White noise, −1 to 1.
@@ -418,8 +418,9 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<Synth>().init_resource::<Muted>().add_systems(Update, mute);
+        app.init_resource::<Muted>().add_systems(Update, mute);
         if wanted() {
+            app.add_audio_source::<Synth>();
             let shared = Arc::new(Mutex::new(Drive::default()));
             app.insert_resource(CarSound(shared)).add_systems(Startup, start).add_systems(Update, follow);
         }

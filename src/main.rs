@@ -10,7 +10,10 @@ mod controls;
 mod hud;
 mod juice;
 mod replay;
+mod sky;
 mod sound;
+mod textures;
+mod tour;
 mod track;
 mod tuning;
 mod view;
@@ -113,14 +116,20 @@ fn main() {
     let mut clock = Time::<Virtual>::default();
     clock.set_max_delta(std::time::Duration::from_millis(50));
     app.insert_resource(clock);
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+    let mut plugins = DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window { title: "Fahrgefühl".into(), ..default() }),
         ..default()
-    }))
+    });
+    if !sound::wanted() {
+        // Don't even open the audio device.
+        plugins = plugins.disable::<bevy::audio::AudioPlugin>();
+    }
+    app.add_plugins(plugins)
     .add_plugins((
         SimPlugin,
         ControlsPlugin,
         view::ViewPlugin,
+        sky::SkyPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
         sound::SoundPlugin,
@@ -149,6 +158,9 @@ fn main() {
                 exit.write(AppExit::Success);
             }
         });
+    }
+    if let Ok(dir) = std::env::var("RACING_TOUR") {
+        app.add_plugins(tour::TourPlugin { dir });
     }
     if std::env::var_os("RACING_FPS").is_some() {
         app.add_systems(FixedFirst, |mut steps: ResMut<FixedSteps>| {

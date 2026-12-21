@@ -134,6 +134,12 @@ impl Circuit {
         Transform::from_translation(sample.pos + Vec3::Y * 0.7).looking_to(sample.forward, Vec3::Y)
     }
 
+    /// A car's pose on the road this far past the start line, m.
+    pub fn along(&self, metres: f32) -> Transform {
+        let sample = self.samples[self.wrap(self.lines[0] as isize + (metres / STEP).round() as isize)];
+        Transform::from_translation(sample.pos + Vec3::Y * 0.62).looking_to(sample.forward, Vec3::Y)
+    }
+
     /// Distance from the start line, along the loop, m.
     fn from_line(&self, i: usize) -> f32 {
         self.wrap(i as isize - self.lines[0] as isize) as f32 * STEP

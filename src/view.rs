@@ -7,7 +7,6 @@ use avian3d::prelude::LinearVelocity;
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     post_process::motion_blur::MotionBlur,
-    light::CascadeShadowConfigBuilder,
     prelude::*,
     transform::TransformSystems,
 };
@@ -21,9 +20,7 @@ pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.88)))
-            .insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() })
-            .init_resource::<ViewSettings>()
+        app.init_resource::<ViewSettings>()
             .init_resource::<Shake>()
             .add_systems(Startup, setup)
             .add_systems(Update, (dress_cars, toggles, gizmos))
@@ -79,7 +76,7 @@ pub enum CameraMode {
 }
 
 #[derive(Component, Default)]
-struct Chase {
+pub struct Chase {
     yaw: f32,
     speed: f32,
     /// The height it follows, and how fast that moves.
@@ -112,11 +109,6 @@ fn setup(mut commands: Commands) {
         MotionBlur { shutter_angle: 0.5, samples: 2 },
         Transform::from_xyz(0.0, 3.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
         Chase::default(),
-    ));
-    commands.spawn((
-        DirectionalLight { illuminance: 12_000.0, shadow_maps_enabled: true, ..default() },
-        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, -0.85, 0.0)),
-        CascadeShadowConfigBuilder { maximum_distance: 150.0, first_cascade_far_bound: 15.0, ..default() }.build(),
     ));
 }
 
@@ -206,7 +198,7 @@ fn toggles(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<ViewSettings>) 
     }
 }
 
-fn chase(
+pub fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
     car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,

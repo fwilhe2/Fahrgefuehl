@@ -8,15 +8,9 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use avian3d::prelude::*;
-use bevy::{
-    asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
-    math::Affine2,
-    prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-};
+use bevy::{math::Affine2, prelude::*};
 
-use crate::car::Layer;
+use crate::{car::Layer, textures};
 
 /// Half the side of the ground slab, m.
 pub const GROUND_HALF: f32 = 2000.0;
@@ -213,61 +207,16 @@ fn dress(
     }
 }
 
-/// One 10 m tile of asphalt-grey with a line on two edges, with its whole
-/// mip chain so the grid doesn't shimmer in the distance.
+/// One 10 m tile of asphalt-grey with a line on two edges.
 fn grid_texture() -> Image {
-    const SIZE: usize = 256;
-    let mut level = vec![0u8; SIZE * SIZE * 4];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let line = x < 3 || y < 3;
-            let fine = (x % 64 < 1) || (y % 64 < 1);
-            let speck = (hash((x * 7919 + y * 104729) as u32) - 0.5) * 10.0;
-            let v = if line { 150.0 } else if fine { 92.0 } else { 78.0 + speck };
-            let i = (y * SIZE + x) * 4;
-            level[i] = v as u8;
-            level[i + 1] = v as u8;
-            level[i + 2] = (v + 3.0) as u8;
-            level[i + 3] = 255;
-        }
-    }
-    let first = level.clone();
-    let mut data = level.clone();
-    let mut size = SIZE;
-    let mut levels = 1;
-    while size > 1 {
-        let half = size / 2;
-        let mut next = vec![0u8; half * half * 4];
-        for y in 0..half {
-            for x in 0..half {
-                for c in 0..4 {
-                    let at = |dx: usize, dy: usize| level[((2 * y + dy) * size + 2 * x + dx) * 4 + c] as u32;
-                    next[(y * half + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4) as u8;
-                }
-            }
-        }
-        data.extend_from_slice(&next);
-        level = next;
-        size = half;
-        levels += 1;
-    }
-    let mut image = Image::new(
-        Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        first,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.data = Some(data);
-    image.texture_descriptor.mip_level_count = levels;
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
-        ..default()
-    });
-    image
+    textures::tiling(256, true, |x, y| {
+        let v = if x < 3 || y < 3 {
+            0.59
+        } else if x % 64 < 1 || y % 64 < 1 {
+            0.36
+        } else {
+            0.305 + 0.04 * (textures::hash(x as i32, y as i32, 0) - 0.5)
+        };
+        [v, v, v + 0.012, 1.0]
+    })
 }

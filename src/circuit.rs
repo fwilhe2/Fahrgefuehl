@@ -10,11 +10,7 @@
 use std::f32::consts::PI;
 
 use avian3d::prelude::*;
-use bevy::{
-    asset::RenderAssetUsages,
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-};
+use bevy::prelude::*;
 
 use crate::{
     car::{CarInput, CarSpec, CarState, Layer, reset_cars},
@@ -28,8 +24,8 @@ pub const STEP: f32 = 2.0;
 /// The road's surface sits this far above the ground, m.
 const LIFT: f32 = 0.04;
 /// Wall height above the road's edge, and thickness, m.
-const WALL_HEIGHT: f32 = 0.9;
-const WALL_THICK: f32 = 0.8;
+pub const WALL_HEIGHT: f32 = 0.9;
+pub const WALL_THICK: f32 = 0.8;
 /// The timing line is this far along the loop, m.
 const START_AT: f32 = 40.0;
 /// The grid: where a car starts, this far before the line, m.
@@ -95,6 +91,8 @@ pub struct Circuit {
     pub lines: [usize; 3],
     /// Speed the bot aims for at each sample, m/s.
     pub plan: Vec<f32>,
+    /// The racing line: how far right of the middle it runs, m.
+    pub ideal: Vec<f32>,
 }
 
 impl Circuit {
@@ -107,7 +105,8 @@ impl Circuit {
         let at = |s: f32| ((s.rem_euclid(length)) / STEP) as usize % samples.len();
         let lines = [at(START_AT), at(START_AT + length / 3.0), at(START_AT + 2.0 * length / 3.0)];
         let plan = speed_plan(&samples);
-        Self { samples, length, lines, plan }
+        let ideal = racing_line(&samples);
+        Self { samples, length, lines, plan, ideal }
     }
 
     pub fn wrap(&self, i: isize) -> usize {
@@ -219,8 +218,38 @@ fn speed_plan(samples: &[Sample]) -> Vec<f32> {
     plan
 }
 
+/// The line that bends least within the road: out, in to the apex, out
+/// again. Found by letting a band of points settle.
+fn racing_line(samples: &[Sample]) -> Vec<f32> {
+    const EVERY: usize = 4;
+    const ROOM: f32 = WIDTH / 2.0 - 1.9;
+    let posts: Vec<(Vec2, Vec2)> = samples.iter().step_by(EVERY).map(|s| (s.pos.xz(), s.right.xz())).collect();
+    let n = posts.len();
+    let mut off = vec![0.0f32; n];
+    let mut points: Vec<Vec2> = posts.iter().map(|p| p.0).collect();
+    for _ in 0..12_000 {
+        for i in 0..n {
+            let at = |d: isize| points[(i as isize + d).rem_euclid(n as isize) as usize];
+            // Mostly the bend's own gradient, and a little pull to be short.
+            let bend = at(-2) - 4.0 * at(-1) + 6.0 * at(0) - 4.0 * at(1) + at(2);
+            let pull = 2.0 * at(0) - at(-1) - at(1);
+            let push = -(bend * 0.11 + pull * 0.004).dot(posts[i].1);
+            off[i] = (off[i] + push).clamp(-ROOM, ROOM);
+            points[i] = posts[i].0 + posts[i].1 * off[i];
+        }
+    }
+    (0..samples.len())
+        .map(|i| {
+            let (k, t) = (i / EVERY, (i % EVERY) as f32 / EVERY as f32);
+            let at = |d: usize| off[(k + n + d - 1) % n];
+            let (a, b, c, d) = (at(0), at(1), at(2), at(3));
+            0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - 3.0 * c + d - a) * t * t * t)
+        })
+        .collect()
+}
+
 /// The road, the walls and the timing: physics only. Visuals come from
-/// [`CircuitVisuals`].
+/// [`crate::roadside::RoadsideVisuals`].
 pub fn spawn_circuit(commands: &mut Commands, circuit: &Circuit) {
     let n = circuit.samples.len();
     let mut vertices = Vec::with_capacity(2 * n);
@@ -437,161 +466,6 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
     }
 }
 
-/// Meshes for the road, its paint, the walls and the start gantry.
-pub struct CircuitVisuals;
-
-impl Plugin for CircuitVisuals {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Startup, dress);
-    }
-}
-
-/// Triangle strips into one mesh.
-#[derive(Default)]
-struct Strips {
-    positions: Vec<Vec3>,
-    indices: Vec<u32>,
-}
-
-impl Strips {
-    /// A strip through pairs of points: each pair runs across, the pairs
-    /// follow each other along. Faces the side the pairs' first point is
-    /// to the left of, looking along.
-    fn strip(&mut self, pairs: impl IntoIterator<Item = (Vec3, Vec3)>) {
-        let first = self.positions.len() as u32;
-        for (a, b) in pairs {
-            self.positions.push(a);
-            self.positions.push(b);
-        }
-        let count = (self.positions.len() as u32 - first) / 2;
-        for k in 0..count.saturating_sub(1) {
-            let (i, j) = (first + 2 * k, first + 2 * k + 2);
-            self.indices.extend([i, i + 1, j, i + 1, j + 1, j]);
-        }
-    }
-
-    fn mesh(self) -> Mesh {
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions.iter().map(|p| p.to_array()).collect::<Vec<_>>())
-            .with_inserted_indices(Indices::U32(self.indices))
-            .with_computed_smooth_normals()
-    }
-}
-
-fn dress(
-    mut commands: Commands,
-    circuit: Option<Res<Circuit>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let Some(circuit) = circuit else { return };
-    let samples = &circuit.samples;
-    let n = samples.len();
-    let mut material = |color: Color, roughness: f32| {
-        materials.add(StandardMaterial { base_color: color, perceptual_roughness: roughness, double_sided: true, cull_mode: None, ..default() })
-    };
-    let asphalt = material(Color::srgb(0.16, 0.16, 0.17), 0.85);
-    let white = material(Color::srgb(0.88, 0.88, 0.85), 0.7);
-    let red = material(Color::srgb(0.75, 0.1, 0.08), 0.7);
-    let yellow = material(Color::srgb(0.9, 0.75, 0.1), 0.7);
-    let black = material(Color::srgb(0.03, 0.03, 0.03), 0.7);
-    let concrete = material(Color::srgb(0.66, 0.66, 0.63), 0.9);
-    let stripe = material(Color::srgb(0.32, 0.4, 0.62), 0.8);
-
-    let mut spawn = |commands: &mut Commands, strips: Strips, material: &Handle<StandardMaterial>| {
-        commands.spawn((Mesh3d(meshes.add(strips.mesh())), MeshMaterial3d(material.clone()), Transform::default()));
-    };
-    let around = |from: usize, count: usize| (0..=count).map(move |k| (from + k) % n);
-
-    // The road: one strip all the way round, in pieces so each stays small.
-    let mut road = Strips::default();
-    for chunk in (0..n).step_by(100) {
-        road.strip(around(chunk, 100.min(n - chunk)).map(|i| (samples[i].across(-WIDTH / 2.0, 0.0), samples[i].across(WIDTH / 2.0, 0.0))));
-    }
-    spawn(&mut commands, road, &asphalt);
-
-    // Edge lines, and kerbs inside the tighter corners.
-    let paint = |strips: &mut Strips, from: usize, count: usize, u0: f32, u1: f32| {
-        strips.strip(around(from, count).map(|i| (samples[i].across(u0, 0.012), samples[i].across(u1, 0.012))));
-    };
-    let mut lines = Strips::default();
-    for chunk in (0..n).step_by(100) {
-        for u in [-WIDTH / 2.0 + 0.3, WIDTH / 2.0 - 0.6] {
-            paint(&mut lines, chunk, 100.min(n - chunk), u, u + 0.3);
-        }
-    }
-    // A dashed centre line: 4 m of paint, 4 m gap.
-    for i in (0..n).step_by(4) {
-        paint(&mut lines, i, 2, -0.12, 0.12);
-    }
-    let (mut kerb_red, mut kerb_white) = (Strips::default(), Strips::default());
-    for i in 0..n {
-        let k = samples[i].curvature;
-        if k.abs() < 1.0 / 100.0 {
-            continue;
-        }
-        // Inside of the turn: left for a left turn.
-        let (u0, u1) = if k > 0.0 { (-WIDTH / 2.0, -WIDTH / 2.0 + 1.2) } else { (WIDTH / 2.0 - 1.2, WIDTH / 2.0) };
-        paint(if (i / 2) % 2 == 0 { &mut kerb_red } else { &mut kerb_white }, i, 1, u0, u1);
-    }
-    // The start line, chequered, and the two sector lines.
-    let (mut chequer_white, mut chequer_black, mut sectors) = (Strips::default(), Strips::default(), Strips::default());
-    let line = circuit.lines[0];
-    for row in 0..2 {
-        let s = samples[line];
-        for col in 0..13 {
-            let u = -WIDTH / 2.0 + col as f32;
-            let back = s.forward * (row as f32 * 1.0);
-            let a = s.across(u, 0.014) + back;
-            let b = s.across(u + 1.0, 0.014) + back;
-            let target = if (row + col) % 2 == 0 { &mut chequer_white } else { &mut chequer_black };
-            target.strip([(a, b), (a - s.forward, b - s.forward)]);
-        }
-    }
-    for &i in &circuit.lines[1..] {
-        paint(&mut sectors, i, 1, -WIDTH / 2.0, WIDTH / 2.0);
-    }
-    spawn(&mut commands, lines, &white);
-    spawn(&mut commands, kerb_red, &red);
-    spawn(&mut commands, kerb_white, &white);
-    spawn(&mut commands, chequer_white, &white);
-    spawn(&mut commands, chequer_black, &black);
-    spawn(&mut commands, sectors, &yellow);
-
-    // Walls: inner face, top and outer face, in 10 m panels of two colours.
-    let (mut plain, mut striped) = (Strips::default(), Strips::default());
-    for side in [-1.0f32, 1.0] {
-        for (panel, from) in (0..n).step_by(5).enumerate() {
-            let strips = if panel % 2 == 0 { &mut plain } else { &mut striped };
-            let count = 5.min(n - from);
-            let edge = |i: usize| samples[i].across(side * WIDTH / 2.0, 0.0);
-            let top = |i: usize| edge(i).y + WALL_HEIGHT;
-            let inner = |i: usize| (samples[i].pos + samples[i].right * side * WIDTH / 2.0).with_y(0.0);
-            let outer = |i: usize| inner(i) + samples[i].right * side * WALL_THICK;
-            strips.strip(around(from, count).map(|i| (inner(i), inner(i).with_y(top(i)))));
-            strips.strip(around(from, count).map(|i| (inner(i).with_y(top(i)), outer(i).with_y(top(i)))));
-            strips.strip(around(from, count).map(|i| (outer(i).with_y(top(i)), outer(i))));
-        }
-    }
-    spawn(&mut commands, plain, &concrete);
-    spawn(&mut commands, striped, &stripe);
-
-    // A gantry over the start line.
-    let s = samples[line];
-    let post = meshes.add(Cuboid::new(0.6, 7.0, 0.6));
-    let beam = meshes.add(Cuboid::new(WIDTH + 4.0, 1.2, 0.8));
-    let facing = Transform::default().looking_to(s.forward, Vec3::Y).rotation;
-    for side in [-1.0, 1.0] {
-        let at = (s.pos + s.right * side * (WIDTH / 2.0 + WALL_THICK + 0.8)).with_y(3.5);
-        commands.spawn((Mesh3d(post.clone()), MeshMaterial3d(concrete.clone()), Transform::from_translation(at).with_rotation(facing)));
-    }
-    commands.spawn((
-        Mesh3d(beam),
-        MeshMaterial3d(red.clone()),
-        Transform::from_translation(s.pos.with_y(6.8)).with_rotation(facing),
-    ));
-}
-
 /// `T`: from the circuit to the proving ground and back.
 pub fn switch_ground(
     keys: Res<ButtonInput<KeyCode>>,
@@ -629,6 +503,16 @@ mod tests {
         let gap = (first.pos - (last.pos + last.forward * STEP)).with_y(0.0).length();
         assert!(gap < 0.5, "gap {gap}");
         assert!(first.forward.dot(last.forward) > 0.99);
+    }
+
+    #[test]
+    fn the_racing_line_stays_on_the_road_and_uses_it() {
+        let circuit = Circuit::build();
+        let most = circuit.ideal.iter().fold(0.0f32, |m, o| m.max(o.abs()));
+        assert!(most < WIDTH / 2.0 - 1.5 && most > 3.5, "furthest from the middle {most}");
+        // In the hairpin (a right turn) it touches the inside.
+        let tight = circuit.samples.iter().zip(&circuit.ideal).filter(|(s, _)| s.curvature < -1.0 / 30.0).map(|(_, o)| *o).fold(f32::MIN, f32::max);
+        assert!(tight > 3.0, "hairpin apex at {tight}");
     }
 
     #[test]

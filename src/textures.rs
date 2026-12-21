@@ -86,3 +86,16 @@ pub fn tiling(size: usize, srgb: bool, mut pixel: impl FnMut(usize, usize) -> [f
     });
     image
 }
+
+/// A repeating normal map from a height per pixel; `strength` is the
+/// height of 1 in pixels.
+pub fn normals(size: usize, strength: f32, height: impl Fn(usize, usize) -> f32) -> Image {
+    let map: Vec<f32> = (0..size * size).map(|i| height(i % size, i / size)).collect();
+    let at = |x: usize, y: usize| map[(y % size) * size + x % size];
+    tiling(size, false, |x, y| {
+        let dx = (at(x + size - 1, y) - at(x + 1, y)) * strength;
+        let dy = (at(x, y + size - 1) - at(x, y + 1)) * strength;
+        let n = Vec3::new(dx, dy, 1.0).normalize() * 0.5 + 0.5;
+        [n.x, n.y, n.z, 1.0]
+    })
+}

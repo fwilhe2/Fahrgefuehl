@@ -15,6 +15,8 @@ pub struct Shape {
     pub normals: Vec<[f32; 3]>,
     pub colors: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Only for meshes with a normal map: one per vertex, or none at all.
+    pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
 }
 
@@ -35,15 +37,6 @@ impl Shape {
         self.colors.push([color.x, color.y, color.z, 1.0]);
         self.uvs.push(uv.to_array());
         self.positions.len() as u32 - 1
-    }
-
-    /// A flat triangle, seen counterclockwise.
-    pub fn triangle(&mut self, corners: [Vec3; 3], color: Vec3) {
-        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or(Vec3::Y);
-        for c in corners {
-            let i = self.vertex(c, normal, color, Vec2::ZERO);
-            self.indices.push(i);
-        }
     }
 
     /// A flat four-sided face, corners counterclockwise as seen.
@@ -112,11 +105,12 @@ impl Shape {
     }
 
     pub fn mesh(self) -> Mesh {
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
-            .with_inserted_indices(Indices::U32(self.indices))
+            .with_inserted_indices(Indices::U32(self.indices));
+        if self.tangents.is_empty() { mesh } else { mesh.with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents) }
     }
 }

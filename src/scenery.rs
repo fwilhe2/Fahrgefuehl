@@ -255,6 +255,7 @@ fn trees(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asset
     let balls = [ball(0), ball(1)];
     // How far a point is from the road, coarsely: every 8 m of it.
     let road: Vec<Vec2> = circuit.samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos.xz()).collect();
+    let taken = crate::roadside::taken(&circuit);
     let mut chunks: HashMap<(i32, i32), Shape> = HashMap::new();
     let mut plant = |p: Vec2, seed: u32, from_road: f32| {
         let r = |k: i32| hash(k, 2, seed);
@@ -288,7 +289,7 @@ fn trees(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asset
                     continue;
                 }
                 let from_road = road.iter().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min).sqrt();
-                if from_road > WIDTH / 2.0 + 11.0 {
+                if from_road > WIDTH / 2.0 + 11.0 && taken.iter().all(|(q, r)| q.distance(p) > *r) {
                     plant(p, seed, from_road);
                 }
             }

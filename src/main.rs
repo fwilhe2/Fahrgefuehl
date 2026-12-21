@@ -9,7 +9,9 @@ mod circuit;
 mod controls;
 mod hud;
 mod juice;
+mod letters;
 mod replay;
+mod roadside;
 mod scenery;
 mod shapes;
 mod sky;
@@ -140,7 +142,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins(circuit::CircuitVisuals)
+    .add_plugins(roadside::RoadsideVisuals)
     .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
         track::spawn_ground(&mut commands);
         track::spawn_features(&mut commands);

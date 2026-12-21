@@ -533,6 +533,37 @@ pub fn walls(spec: &CarSpec) {
         println!("  {:>3.0}°   {:>3.0} → {:>3.0} km/h 0.5 s after   peak yaw {:>4.0}°/s   peak slip {:>4.1}°   moving {:+4.1} m/s off it   after 3 s: heading {:+5.1}° (+: into it), {:4.1} m from it{}",
             angle, kmh(before), kmh(speed), yaw, slip, away, heading, s.position.x + 13.7 - car::CHASSIS.x / 2.0, if spun { "   SPUN" } else { "" });
     }
+
+    println!("\nleaning: along the wall at full throttle for 4 s, steering into it");
+    for speed_kmh in [10.0, 60.0, 150.0] {
+        let drive = |steer: f32| {
+            let mut sim = Sim::at(spec, speed_kmh / 3.6, Vec3::new(-12.4, 0.66, -150.0), true);
+            let mut hits = 0;
+            let mut s = sim.snap();
+            while sim.t < 4.0 {
+                s = sim.step(CarInput { throttle: 1.0, steer, ..default() });
+                hits = sim.app.world().get::<CarState>(sim.car).unwrap().wall_hits;
+            }
+            (kmh(s.state_speed), hits)
+        };
+        let (free, light, full) = (drive(0.0), drive(-0.25), drive(-1.0));
+        println!("  from {speed_kmh:>3.0} km/h: straight {:>3.0} km/h, a quarter stick into it {:>3.0} km/h ({} hits), full stick {:>3.0} km/h ({} hits)", free.0, light.0, light.1, full.0, full.1);
+    }
+    for (what, metres) in [("straight", 60.0), ("sweeper", 520.0), ("banked", -250.0)] {
+        for side in [-1.0f32, 1.0] {
+            let circuit = Circuit::build();
+            let mut start = circuit.along(metres);
+            start.translation = circuit.at_line(metres).across(side * (circuit::WIDTH / 2.0 - 1.4), 0.66);
+            let mut sim = Sim::with(spec, 60.0 / 3.6, start, false, Some(circuit));
+            let (mut slowest, mut s) = (f32::MAX, sim.snap());
+            while sim.t < 4.0 {
+                s = sim.step(CarInput { throttle: 1.0, steer: side * 0.3, ..default() });
+                slowest = slowest.min(s.state_speed);
+            }
+            let hits = sim.app.world().get::<CarState>(sim.car).unwrap().wall_hits;
+            println!("  circuit, {what} {}: from 60 to {:>3.0} km/h, never below {:>3.0} ({hits} hits)", if side < 0.0 { "left " } else { "right" }, kmh(s.state_speed), kmh(slowest));
+        }
+    }
 }
 
 /// The bot drives three laps of the circuit: lap times to compare tunings

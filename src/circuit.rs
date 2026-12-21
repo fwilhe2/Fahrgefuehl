@@ -289,33 +289,33 @@ pub fn spawn_circuit(commands: &mut Commands, circuit: &Circuit) {
         Friction::new(0.05),
         Transform::default(),
     ));
+    // Each wall is one surface all the way round: its inner face, its top
+    // and its back. In blocks, a car leaning on it caught on every joint.
     for side in [-1.0f32, 1.0] {
-        let parts = (0..n)
-            .map(|i| {
-                let (a, b) = (wall_foot(circuit, i, side), wall_foot(circuit, (i + 1) % n, side));
-                let top = circuit.samples[i].across(side * WIDTH / 2.0, 0.0).y.max(circuit.samples[(i + 1) % n].across(side * WIDTH / 2.0, 0.0).y)
-                    + WALL_HEIGHT;
-                let along = b - a;
-                let mid = (a + b) / 2.0 + Vec3::Y * top / 2.0;
-                let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, along.normalize());
-                (mid, rotation, Collider::cuboid(WALL_THICK, top, along.length() + 0.1))
-            })
-            .collect();
+        let mut vertices = Vec::with_capacity(4 * n);
+        for sample in &circuit.samples {
+            let edge = sample.across(side * WIDTH / 2.0, 0.0);
+            let (top, back) = (edge.y + WALL_HEIGHT, sample.right * side * WALL_THICK);
+            vertices.extend([edge.with_y(-0.5), edge.with_y(top), (edge + back).with_y(top), (edge + back).with_y(-0.5)]);
+        }
+        let mut indices = Vec::with_capacity(6 * n);
+        for i in 0..n as u32 {
+            let (a, b) = (4 * i, 4 * ((i + 1) % n as u32));
+            for k in 0..3 {
+                // Facing out of the wall.
+                let quad = [[a + k, b + k, a + k + 1], [b + k, b + k + 1, a + k + 1]];
+                indices.extend(if side > 0.0 { quad.map(|[x, y, z]| [x, z, y]) } else { quad });
+            }
+        }
         commands.spawn((
             Name::new("Wall"),
             RigidBody::Static,
-            Collider::compound(parts),
+            Collider::trimesh_with_config(vertices, indices, TrimeshFlags::FIX_INTERNAL_EDGES),
             CollisionLayers::new(Layer::Static, LayerMask::ALL),
             Friction::new(0.05),
             Transform::default(),
         ));
     }
-}
-
-/// The middle of a wall's foot, level with the ground, at sample `i`.
-fn wall_foot(circuit: &Circuit, i: usize, side: f32) -> Vec3 {
-    let sample = &circuit.samples[i];
-    (sample.pos + sample.right * side * (WIDTH / 2.0 + WALL_THICK / 2.0)).with_y(0.0)
 }
 
 /// A lap timer for a car on the circuit.

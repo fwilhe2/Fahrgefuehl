@@ -11,7 +11,6 @@ use bevy::{
     core_pipeline::Skybox,
     light::{CascadeShadowConfigBuilder, EnvironmentMapLight},
     pbr::{DistanceFog, FogFalloff},
-    post_process::bloom::Bloom,
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
@@ -68,7 +67,6 @@ fn hang(mut commands: Commands, cameras: Query<Entity, With<Camera3d>>, mut imag
                 directional_light_exponent: 10.0,
                 falloff: FogFalloff::from_visibility_squared(VISIBILITY),
             },
-            Bloom { intensity: 0.09, ..Bloom::NATURAL },
             // The tonemapper pales bright colours; give some back.
             ColorGrading { global: ColorGradingGlobal { post_saturation: 1.18, ..default() }, ..default() },
         ));

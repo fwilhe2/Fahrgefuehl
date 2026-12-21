@@ -98,7 +98,6 @@ fn setup(mut commands: Commands) {
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), near: 0.1, far: 5000.0, ..default() }),
         Tonemapping::TonyMcMapface,
-        MotionBlur { shutter_angle: 0.5, samples: 2 },
         Transform::from_xyz(0.0, 3.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
         Chase::default(),
     ));
@@ -121,7 +120,7 @@ pub fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
     car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Chase, &mut MotionBlur), Without<Player>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Chase, Option<&mut MotionBlur>), Without<Player>>,
     shake: Res<Shake>,
     real: Res<Time<Real>>,
     game: Res<Game>,
@@ -130,9 +129,11 @@ pub fn chase(
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
-    let (mut cam_tf, mut projection, mut chase, mut blur) = camera.into_inner();
-    blur.shutter_angle = settings.motion_blur;
-    blur.samples = if settings.motion_blur > 0.0 { 2 } else { 0 };
+    let (mut cam_tf, mut projection, mut chase, blur) = camera.into_inner();
+    if let Some(mut blur) = blur {
+        blur.shutter_angle = settings.motion_blur;
+        blur.samples = if settings.motion_blur > 0.0 { 2 } else { 0 };
+    }
 
     let forward = car_tf.rotation * Vec3::NEG_Z;
     let heading = (-forward.x).atan2(-forward.z);

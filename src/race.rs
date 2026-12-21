@@ -314,15 +314,16 @@ fn slipstream(mut cars: Query<(Entity, &Position, &Rotation, &mut CarState)>) {
 }
 
 /// How far everyone has come, and who is home.
-fn follow_race(time: Res<Time>, circuit: Option<Res<Circuit>>, mut race: ResMut<Race>, mut cars: Query<(&LapTimer, &mut Racer, Has<Player>)>) {
+fn follow_race(time: Res<Time>, circuit: Option<Res<Circuit>>, mut race: ResMut<Race>, mut cars: Query<(&LapTimer, &Position, &mut Racer, Has<Player>)>) {
     let Some(circuit) = circuit else { return };
     if !matches!(race.phase, Phase::Racing | Phase::Finished) {
         return;
     }
     race.clock += time.delta_secs();
-    for (timer, mut racer, player) in &mut cars {
+    for (timer, pos, mut racer, player) in &mut cars {
         let Some(i) = timer.at else { continue };
-        let now = circuit.from_line(i);
+        // Between samples too: races are closer than two metres.
+        let now = circuit.from_line(i) + (pos.0 - circuit.samples[i].pos).dot(circuit.samples[i].forward);
         let step = (now - racer.from_line + circuit.length / 2.0).rem_euclid(circuit.length) - circuit.length / 2.0;
         racer.from_line = now;
         racer.progress += step;

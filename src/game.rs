@@ -11,6 +11,7 @@ use crate::{
     letters,
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
+    settings::{Graphics, Quality},
     sound::Muted,
 };
 
@@ -130,6 +131,8 @@ enum Item {
     Rivals,
     Laps,
     Paint,
+    Graphics,
+    Screen,
     Sound,
     Quit,
     Resume,
@@ -137,8 +140,8 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Sound, Item::Quit];
-const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Sound, Item::ToMenu];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
 /// The menu that is up, if any.
@@ -155,7 +158,7 @@ fn items(game: &Game) -> &'static [Item] {
 }
 
 impl Item {
-    fn label(self, game: &Game, race: &Race, muted: bool) -> String {
+    fn label(self, game: &Game, race: &Race, graphics: &Graphics, muted: bool) -> String {
         match self {
             Item::Race => "Race".into(),
             Item::TimeTrial => "Time trial".into(),
@@ -163,6 +166,8 @@ impl Item {
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
+            Item::Graphics => format!("Graphics  < {:?} >", graphics.quality),
+            Item::Screen => format!("Screen    < {} >", if graphics.fullscreen { "full" } else { "window" }),
             Item::Sound => format!("Sound     < {} >", if muted { "off" } else { "on" }),
             Item::Quit => "Quit".into(),
             Item::Resume => "Resume".into(),
@@ -196,10 +201,10 @@ fn choose(
     mut race: ResMut<Race>,
     mut wanted: ResMut<Wanted>,
     mut muted: ResMut<Muted>,
+    mut graphics: ResMut<Graphics>,
     mut clock: ResMut<Time<Virtual>>,
     mut exit: MessageWriter<AppExit>,
-    mut commands: Commands,
-    player: Query<Entity, With<Player>>,
+    (mut commands, player): (Commands, Query<Entity, With<Player>>),
     mut stick: Local<bool>,
 ) {
     let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
@@ -256,6 +261,11 @@ fn choose(
                 commands.entity(car).insert(livery(game.paint));
             }
         }
+        Item::Graphics if step != 0 => {
+            let k = Quality::ALL.iter().position(|q| *q == graphics.quality).unwrap_or(2) as i32;
+            graphics.quality = Quality::ALL[(k + step).rem_euclid(3) as usize];
+        }
+        Item::Screen if step != 0 => graphics.fullscreen = !graphics.fullscreen,
         Item::Sound if step != 0 => muted.0 = !muted.0,
         item if go => match item {
             Item::Race => wanted.0 = Some(Mode::Race),
@@ -283,6 +293,7 @@ fn show(
     game: Res<Game>,
     race: Res<Race>,
     muted: Res<Muted>,
+    graphics: Res<Graphics>,
     racers: Query<(&Racer, Has<Player>)>,
     roots: Query<Entity, With<MenuRoot>>,
     mut images: ResMut<Assets<Image>>,
@@ -290,7 +301,7 @@ fn show(
     mut drawn: Local<String>,
 ) {
     let list = items(&game);
-    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, muted.0)).collect();
+    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, muted.0)).collect();
     let mut standings: Vec<_> = if game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings

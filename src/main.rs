@@ -5,8 +5,12 @@
 
 mod bench;
 mod car;
+mod circuit;
 mod controls;
 mod hud;
+mod juice;
+mod replay;
+mod sound;
 mod track;
 mod tuning;
 mod view;
@@ -21,6 +25,7 @@ use bevy::{
 
 use crate::{
     car::{CarPlugin, CarSpec, PHYSICS_HZ, car_bundle},
+    circuit::{Circuit, CircuitPlugin, LapTimer},
     controls::{ControlsPlugin, Player},
 };
 
@@ -33,7 +38,7 @@ impl Plugin for SimPlugin {
         app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
-            .add_plugins(CarPlugin);
+            .add_plugins((CarPlugin, CircuitPlugin));
     }
 }
 
@@ -62,11 +67,41 @@ fn main() {
         bench::cost(starting_spec(args.get(1).map(String::as_str)));
         return;
     }
+    if args.first().map(String::as_str) == Some("bench-jump") {
+        bench::landing(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench-replay") {
+        let Some(path) = args.get(1) else {
+            eprintln!("usage: fahrgefuehl bench-replay replays/x.ron [preset.ron]");
+            return;
+        };
+        bench::replay(&starting_spec(args.get(2).map(String::as_str)), std::path::Path::new(path));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench-lap") {
+        bench::laps(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench-wall") {
+        bench::walls(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
     if args.first().map(String::as_str) == Some("bench") {
         bench::run(starting_spec(args.get(1).map(String::as_str)));
         return;
     }
     let spec = starting_spec(args.first().map(String::as_str));
+    let circuit = Circuit::build();
+    // On the circuit's grid; `RACING_START=-110,-20` starts somewhere
+    // else, here before the jump.
+    let start = std::env::var("RACING_START")
+        .ok()
+        .and_then(|s| {
+            let (x, z) = s.split_once(',')?;
+            Some(Transform::from_xyz(x.trim().parse().ok()?, 0.8, z.trim().parse().ok()?))
+        })
+        .unwrap_or(circuit.grid());
 
     let mut app = App::new();
     // A slow frame (the laptop's CPU throttles hard) slows the game down
@@ -84,13 +119,20 @@ fn main() {
         view::ViewPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
+        sound::SoundPlugin,
+        juice::JuicePlugin,
+        replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_systems(Startup, move |mut commands: Commands| {
+    .add_plugins(circuit::CircuitVisuals)
+    .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
         track::spawn_ground(&mut commands);
         track::spawn_features(&mut commands);
-        commands.spawn((car_bundle(spec.clone(), Transform::from_xyz(0.0, 0.8, 0.0)), Player));
-    });
+        circuit::spawn_circuit(&mut commands, &circuit);
+        commands.spawn((car_bundle(spec.clone(), start), Player, LapTimer::default()));
+    })
+    .insert_resource(circuit)
+    .add_systems(Update, circuit::switch_ground);
     if let Ok(path) = std::env::var("RACING_SCREENSHOT") {
         let after: f32 = std::env::var("RACING_SHOT_AFTER").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
         app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<bool>, mut exit: MessageWriter<AppExit>| {

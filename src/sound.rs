@@ -1,0 +1,556 @@
+//! Sound, synthesised: nothing is loaded and nothing decoded. The engine,
+//! the tyres, the wind and the knocks are made sample by sample from what
+//! the car is doing, on the audio thread.
+//!
+//! The building blocks (noise, filters, glides, oscillators) and the way
+//! a voice reaches Bevy's audio come from `tranquility::sound` in
+//! myengine. `M` mutes. Screenshot runs and `RACING_SOUND=off` stay
+//! silent.
+
+use std::{
+    f32::consts::TAU,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use bevy::{
+    audio::{AddAudioSource, ChannelCount, Decodable, SampleRate, Source},
+    prelude::*,
+};
+
+use crate::{
+    car::{CarSpec, CarState},
+    controls::Player,
+};
+
+/// Samples a second.
+pub const RATE: f32 = 44_100.0;
+
+/// Something that sounds. Called on the audio thread, once per sample.
+pub trait Voice: Send + 'static {
+    /// The next sample, left and right, about −1 to 1.
+    fn frame(&mut self) -> [f32; 2];
+}
+
+/// A voice as an audio asset. It plays once: the first player to start it
+/// takes the voice, any later one gets silence.
+#[derive(Asset, TypePath)]
+pub struct Synth(Mutex<Option<Box<dyn Voice>>>);
+
+impl Synth {
+    pub fn new(voice: impl Voice) -> Self {
+        Self(Mutex::new(Some(Box::new(voice))))
+    }
+}
+
+pub struct Stream {
+    voice: Option<Box<dyn Voice>>,
+    /// The right sample of a frame whose left has gone out.
+    right: Option<f32>,
+}
+
+impl Iterator for Stream {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(right) = self.right.take() {
+            return Some(right);
+        }
+        let [left, right] = self.voice.as_mut().map_or([0.0; 2], |v| v.frame());
+        self.right = Some(right);
+        Some(left)
+    }
+}
+
+impl Source for Stream {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(RATE as u32).unwrap()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl Decodable for Synth {
+    type Decoder = Stream;
+
+    fn decoder(&self) -> Stream {
+        Stream { voice: self.0.lock().ok().and_then(|mut v| v.take()), right: None }
+    }
+}
+
+/// Whether this run should make any sound at all.
+pub fn wanted() -> bool {
+    std::env::var_os("RACING_SCREENSHOT").is_none() && std::env::var("RACING_SOUND").map_or(true, |v| v != "off")
+}
+
+/// White noise, −1 to 1.
+#[derive(Clone)]
+pub struct Noise(u32);
+
+impl Noise {
+    pub fn new(seed: u32) -> Self {
+        Self(seed.wrapping_mul(747_796_405) | 1)
+    }
+
+    pub fn white(&mut self) -> f32 {
+        // xorshift32
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 8_388_608.0 - 1.0
+    }
+
+    /// 0 to 1.
+    pub fn unit(&mut self) -> f32 {
+        self.white() * 0.5 + 0.5
+    }
+}
+
+/// A second-order filter (the Audio EQ Cookbook's), one channel.
+#[derive(Clone, Default)]
+pub struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    x: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Biquad {
+    fn with(b: [f32; 3], a: [f32; 3]) -> Self {
+        Self { b: b.map(|v| v / a[0]), a: [a[1] / a[0], a[2] / a[0]], ..default() }
+    }
+
+    fn turn(frequency: f32, q: f32) -> (f32, f32) {
+        let w = TAU * (frequency / RATE).clamp(0.0001, 0.49);
+        (w.cos(), w.sin() / (2.0 * q))
+    }
+
+    pub fn lowpass(frequency: f32, q: f32) -> Self {
+        let (c, alpha) = Self::turn(frequency, q);
+        Self::with([(1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0], [1.0 + alpha, -2.0 * c, 1.0 - alpha])
+    }
+
+    /// Unit gain at the centre.
+    pub fn bandpass(frequency: f32, q: f32) -> Self {
+        let (c, alpha) = Self::turn(frequency, q);
+        Self::with([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * c, 1.0 - alpha])
+    }
+
+    /// A bump (or a dip) of `gain` decibels round a frequency.
+    pub fn peaking(frequency: f32, q: f32, gain: f32) -> Self {
+        let (c, alpha) = Self::turn(frequency, q);
+        let a = 10f32.powf(gain / 40.0);
+        Self::with([1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a])
+    }
+
+    /// The same filter somewhere else, keeping what is ringing in it: for
+    /// a band that moves.
+    pub fn retune(&mut self, to: Biquad) {
+        (self.b, self.a) = (to.b, to.a);
+    }
+
+    pub fn run(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+}
+
+/// A value that goes where it is sent with a time constant, never at once:
+/// levels and pitches changed this way do not click.
+#[derive(Clone, Copy, Default)]
+pub struct Glide {
+    pub now: f32,
+    pub to: f32,
+    rate: f32,
+}
+
+impl Glide {
+    pub fn new(value: f32, seconds: f32) -> Self {
+        Self { now: value, to: value, rate: Self::rate(seconds) }
+    }
+
+    fn rate(seconds: f32) -> f32 {
+        1.0 - (-1.0 / (seconds.max(1e-4) * RATE)).exp()
+    }
+
+    pub fn send(&mut self, to: f32) {
+        self.to = to;
+    }
+
+    pub fn step(&mut self) -> f32 {
+        self.now += (self.to - self.now) * self.rate;
+        self.now
+    }
+}
+
+/// A phase that turns at a frequency that may change as it goes.
+#[derive(Clone, Copy, Default)]
+pub struct Wave(f32);
+
+impl Wave {
+    /// Advances; returns the phase, 0 to 1, and whether it wrapped.
+    fn turn(&mut self, frequency: f32) -> (f32, bool) {
+        let next = self.0 + frequency / RATE;
+        self.0 = next.fract();
+        (self.0, next >= 1.0)
+    }
+
+    pub fn sine(&mut self, frequency: f32) -> f32 {
+        (self.turn(frequency).0 * TAU).sin()
+    }
+}
+
+/// Rounds off what goes over full scale instead of clipping it.
+pub fn soften(x: f32) -> f32 {
+    if x.abs() < 0.6 { x } else { x.signum() * (0.6 + 0.4 * ((x.abs() - 0.6) / 0.4).tanh()) }
+}
+
+/// What the car's voice follows, written once a frame.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Drive {
+    pub rpm: f32,
+    pub redline: f32,
+    pub throttle: f32,
+    /// How far past grip the tyres are, 0 to 1.
+    pub slide: f32,
+    /// m/s.
+    pub speed: f32,
+    pub scraping: bool,
+    pub thumps: u32,
+    pub thump: f32,
+    pub wall_hits: u32,
+    pub wall_hit: f32,
+    /// From the tuning panel.
+    pub pitch: f32,
+    pub volume: f32,
+}
+
+/// The sound's knobs on the tuning panel.
+#[derive(Resource, Clone, Copy)]
+pub struct SoundSettings {
+    /// Engine pitch, relative to its default.
+    pub pitch: f32,
+    pub volume: f32,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { pitch: 1.0, volume: 0.6 }
+    }
+}
+
+/// Engine, tyres, wind and knocks.
+struct CarVoice {
+    shared: Arc<Mutex<Drive>>,
+    drive: Drive,
+    count: u32,
+    noise: Noise,
+    // Engine.
+    fire: Wave,
+    crank: Wave,
+    body: Wave,
+    rpm: Glide,
+    throttle: Glide,
+    pulse: f32,
+    jitter: f32,
+    tone: Biquad,
+    roar: Biquad,
+    crackle: f32,
+    // Tyres.
+    slide: Glide,
+    squeal: [Biquad; 2],
+    wobble: Wave,
+    // Wind and road.
+    speed: Glide,
+    wind: Biquad,
+    road: Biquad,
+    // Knocks.
+    thumps: u32,
+    wall_hits: u32,
+    thump: f32,
+    thump_tone: Wave,
+    thump_filter: Biquad,
+    crunch: f32,
+    crunch_filter: Biquad,
+    scrape: Glide,
+    scrape_filter: Biquad,
+}
+
+impl CarVoice {
+    fn new(shared: Arc<Mutex<Drive>>) -> Self {
+        Self {
+            shared,
+            drive: Drive::default(),
+            count: 0,
+            noise: Noise::new(7),
+            fire: Wave::default(),
+            crank: Wave::default(),
+            body: Wave::default(),
+            rpm: Glide::new(900.0, 0.03),
+            throttle: Glide::new(0.0, 0.04),
+            pulse: 0.0,
+            jitter: 1.0,
+            tone: Biquad::lowpass(800.0, 0.8),
+            roar: Biquad::peaking(400.0, 1.5, 6.0),
+            crackle: 0.0,
+            slide: Glide::new(0.0, 0.06),
+            squeal: [Biquad::bandpass(680.0, 7.0), Biquad::bandpass(1020.0, 9.0)],
+            wobble: Wave::default(),
+            speed: Glide::new(0.0, 0.1),
+            wind: Biquad::lowpass(600.0, 0.7),
+            road: Biquad::lowpass(140.0, 0.9),
+            thumps: 0,
+            wall_hits: 0,
+            thump: 0.0,
+            thump_tone: Wave::default(),
+            thump_filter: Biquad::lowpass(240.0, 0.9),
+            crunch: 0.0,
+            crunch_filter: Biquad::bandpass(520.0, 1.2),
+            scrape: Glide::new(0.0, 0.05),
+            scrape_filter: Biquad::bandpass(950.0, 3.0),
+        }
+    }
+
+    /// Every block: what the car does now, and filters that move with it.
+    fn update(&mut self) {
+        if let Ok(drive) = self.shared.try_lock() {
+            self.drive = *drive;
+        }
+        let d = self.drive;
+        self.rpm.send(d.rpm);
+        self.throttle.send(d.throttle);
+        self.slide.send(d.slide);
+        self.speed.send(d.speed);
+        self.scrape.send(if d.scraping { (d.speed / 25.0).min(1.0) } else { 0.0 });
+        let revs = (self.rpm.now / d.redline.max(1000.0)).clamp(0.0, 1.0);
+        let open = self.throttle.now;
+        let pitch = d.pitch.max(0.2);
+        self.tone.retune(Biquad::lowpass(110.0 + 700.0 * (0.3 + 0.7 * open) * (0.3 + 0.7 * revs) * pitch, 0.8));
+        self.roar.retune(Biquad::peaking(self.rpm.now / 60.0 * 4.0 * pitch, 1.0, 2.0 + 3.0 * open));
+        self.wind.retune(Biquad::lowpass(300.0 + 18.0 * self.speed.now, 0.7));
+        if d.thumps != self.thumps {
+            self.thumps = d.thumps;
+            self.thump = self.thump.max((d.thump / 6.0).min(1.0));
+        }
+        if d.wall_hits != self.wall_hits {
+            self.wall_hits = d.wall_hits;
+            self.crunch = self.crunch.max((d.wall_hit / 8.0).clamp(0.15, 1.0));
+        }
+    }
+}
+
+impl Voice for CarVoice {
+    fn frame(&mut self) -> [f32; 2] {
+        if self.count % 256 == 0 {
+            self.update();
+        }
+        self.count = self.count.wrapping_add(1);
+        let rpm = self.rpm.step();
+        let open = self.throttle.step();
+
+        // Engine: firing pulses, two a turn of the crank, each a little
+        // different, through a dark filter that opens with the throttle,
+        // on top of a low tone at the crank's own rate.
+        let pitch = self.drive.pitch.max(0.2);
+        let firing = rpm / 60.0 * 2.0 * pitch;
+        let (phase, fired) = self.fire.turn(firing);
+        if fired {
+            self.jitter = 0.85 + 0.3 * self.noise.unit();
+            // Off the throttle at revs, now and then a pop.
+            if open < 0.1 && rpm > 3000.0 && self.noise.unit() < 0.04 {
+                self.crackle = 0.6 + 0.4 * self.noise.unit();
+            }
+        }
+        let (crank, _) = self.crank.turn(rpm / 60.0 * pitch);
+        let uneven = 1.0 + 0.3 * (crank * TAU).sin();
+        let pulse = (-phase * 7.0).exp() * self.jitter * uneven - 0.14;
+        self.pulse += (pulse - self.pulse) * 0.6;
+        let rasp = self.noise.white() * (0.02 + 0.05 * open) * (-phase * 4.0).exp();
+        let body = self.body.sine(rpm / 60.0 * pitch) * 0.35;
+        let engine = (self.roar.run(self.tone.run(self.pulse + rasp)) + body) * (0.3 + 0.3 * open);
+        self.crackle *= 0.9993;
+        let pop = self.noise.white() * self.crackle * self.crackle * 0.5;
+
+        // Tyres: two narrow bands of noise that wander a little.
+        let slide = self.slide.step();
+        let speed = self.speed.step();
+        let wobble = self.wobble.sine(3.3);
+        let hiss = self.noise.white();
+        let squeal = (self.squeal[0].run(hiss) + 0.6 * self.squeal[1].run(hiss)) * slide * slide * (speed / 8.0).min(1.0) * (1.2 + 0.2 * wobble);
+
+        // Wind and the road's rumble grow with speed.
+        let wind = self.wind.run(self.noise.white()) * (speed / 75.0).powi(2) * 0.35;
+        let road = self.road.run(self.noise.white()) * (speed / 50.0).min(1.2) * 0.25;
+
+        // Knocks.
+        self.thump *= 0.99985;
+        let thump = (self.thump_tone.sine(52.0) * 0.6 + self.thump_filter.run(self.noise.white()) * 2.0) * self.thump * self.thump;
+        self.crunch *= 0.99975;
+        let crunch = self.crunch_filter.run(self.noise.white()) * self.crunch * 1.5;
+        let scrape = self.scrape_filter.run(self.noise.white()) * self.scrape.step() * 0.5;
+
+        let volume = self.drive.volume.clamp(0.0, 2.0);
+        let mix = soften(volume * (engine + pop + squeal + wind + road + thump + crunch + scrape));
+        [mix, mix]
+    }
+}
+
+#[derive(Resource)]
+struct CarSound(Arc<Mutex<Drive>>);
+
+/// `M`: sound off and on.
+#[derive(Resource, Default)]
+pub struct Muted(pub bool);
+
+pub struct SoundPlugin;
+
+impl Plugin for SoundPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_audio_source::<Synth>().init_resource::<Muted>().add_systems(Update, mute);
+        if wanted() {
+            let shared = Arc::new(Mutex::new(Drive::default()));
+            app.insert_resource(CarSound(shared)).add_systems(Startup, start).add_systems(Update, follow);
+        }
+        app.init_resource::<SoundSettings>();
+    }
+}
+
+fn start(sound: Res<CarSound>, mut commands: Commands, mut synths: ResMut<Assets<Synth>>) {
+    let voice = CarVoice::new(sound.0.clone());
+    commands.spawn(AudioPlayer(synths.add(Synth::new(voice))));
+}
+
+fn follow(sound: Res<CarSound>, settings: Res<SoundSettings>, car: Single<(&CarSpec, &CarState), With<Player>>) {
+    let (spec, state) = *car;
+    let slide = state.wheels.iter().map(|w| w.sliding(spec)).fold(0.0, f32::max);
+    if let Ok(mut drive) = sound.0.lock() {
+        *drive = Drive {
+            rpm: state.rpm,
+            redline: spec.redline_rpm,
+            throttle: state.throttle,
+            slide,
+            speed: state.speed.abs(),
+            scraping: state.on_wall,
+            thumps: state.thumps,
+            thump: state.thump,
+            wall_hits: state.wall_hits,
+            wall_hit: state.wall_hit,
+            pitch: settings.pitch,
+            volume: settings.volume,
+        };
+    }
+}
+
+fn mute(keys: Res<ButtonInput<KeyCode>>, mut muted: ResMut<Muted>, mut sinks: Query<&mut AudioSink>) {
+    if keys.just_pressed(KeyCode::KeyM) {
+        muted.0 = !muted.0;
+    }
+    for mut sink in &mut sinks {
+        if muted.is_changed() || sink.is_added() {
+            if muted.0 {
+                sink.mute();
+            } else {
+                sink.unmute();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(filter: &mut Biquad, frequency: f32) -> f32 {
+        let mut wave = Wave::default();
+        let mut sum = 0.0;
+        for k in 0..20_000 {
+            let y = filter.run(wave.sine(frequency));
+            if k >= 10_000 {
+                sum += y * y;
+            }
+        }
+        (sum / 10_000.0).sqrt() * 2f32.sqrt()
+    }
+
+    #[test]
+    fn filters_pass_and_stop_what_they_should() {
+        assert!((level(&mut Biquad::lowpass(1000.0, 0.707), 100.0) - 1.0).abs() < 0.02);
+        assert!(level(&mut Biquad::lowpass(1000.0, 0.707), 8000.0) < 0.03);
+        assert!((level(&mut Biquad::bandpass(700.0, 1.0), 700.0) - 1.0).abs() < 0.02);
+    }
+
+    /// The voice stays in range however hard the car is driven.
+    #[test]
+    fn the_car_stays_in_range() {
+        let shared = Arc::new(Mutex::new(Drive {
+            rpm: 7400.0,
+            redline: 7600.0,
+            throttle: 1.0,
+            slide: 1.0,
+            speed: 70.0,
+            scraping: true,
+            thumps: 1,
+            thump: 12.0,
+            wall_hits: 1,
+            wall_hit: 20.0,
+            pitch: 1.0,
+            volume: 1.0,
+        }));
+        let mut voice = CarVoice::new(shared);
+        let mut peak = 0.0f32;
+        let mut sum = 0.0;
+        for _ in 0..RATE as usize {
+            let [l, _] = voice.frame();
+            assert!(l.is_finite());
+            peak = peak.max(l.abs());
+            sum += l * l;
+        }
+        let rms = (sum / RATE).sqrt();
+        assert!(peak <= 1.0 && rms > 0.02, "peak {peak} rms {rms}");
+    }
+}
+
+#[cfg(test)]
+mod pitch {
+    use super::*;
+
+    /// Zero crossings a second of the engine alone: where most of its
+    /// energy is. Low and dark, not a whine.
+    fn crossings(rpm: f32, throttle: f32) -> f32 {
+        let shared = Arc::new(Mutex::new(Drive { rpm, redline: 7600.0, throttle, pitch: 1.0, volume: 1.0, ..default() }));
+        let mut voice = CarVoice::new(shared);
+        voice.rpm = Glide::new(rpm, 0.03);
+        voice.throttle = Glide::new(throttle, 0.04);
+        let mut last = 0.0;
+        let mut count = 0;
+        for k in 0..2 * RATE as usize {
+            let [l, _] = voice.frame();
+            if k > RATE as usize && (l > 0.0) != (last > 0.0) {
+                count += 1;
+            }
+            last = l;
+        }
+        count as f32 / 2.0
+    }
+
+    #[test]
+    fn the_engine_is_low() {
+        for (rpm, throttle) in [(900.0, 0.0), (3000.0, 0.5), (6500.0, 1.0)] {
+            let hz = crossings(rpm, throttle);
+            println!("{rpm} rpm, throttle {throttle}: {hz} crossings/s");
+            assert!(hz < 2.0 * rpm / 60.0 * 2.0 + 150.0, "{hz}");
+        }
+    }
+}

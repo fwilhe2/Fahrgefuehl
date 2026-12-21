@@ -14,7 +14,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use avian3d::prelude::*;
+use avian3d::{dynamics::rigid_body::forces::ForcesItem, prelude::*};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,27 @@ pub const PHYSICS_HZ: f64 = 120.0;
 const RAY_HEADROOM: f32 = 0.2;
 /// Bump stop stiffness, per unit corner mass (1/s²).
 const BUMP_STOP: f32 = 4000.0;
+/// How lossy the bump stop is, s/m: its force grows by this share per m/s
+/// it is being squeezed, and fades the same way as it springs back, so it
+/// soaks up a landing instead of throwing the car back up (a Hunt–Crossley
+/// contact, like rubber).
+const BUMP_STOP_LOSS: f32 = 3.0;
+/// The bump stop lets go of the body at most this fast, m/s.
+const BUMP_STOP_PART: f32 = 0.3;
+/// Tyres take at most this many times their static load into account for
+/// grip: a landing's spike, a step or two long, would otherwise let them
+/// stop any slide dead, where a real tyre's force needs half a metre of
+/// rolling to build up.
+const GRIP_LOAD_MAX: f32 = 3.0;
+/// Wall glance: a share of the speed the car hits a wall with is taken
+/// off its speed along the wall, another share comes back as a bounce off
+/// it (at most `WALL_BOUNCE_MAX`), and instead of the spin a corner's
+/// impact gives, the nose turns to the new direction of travel in about
+/// this long, s.
+const WALL_SCRUB: f32 = 0.3;
+const WALL_BOUNCE: f32 = 0.15;
+const WALL_BOUNCE_MAX: f32 = 2.0;
+const WALL_ALIGN_TIME: f32 = 0.5;
 /// Below this speed slip angles are measured against it instead, m/s.
 const SLIP_SPEED_FLOOR: f32 = 1.0;
 
@@ -64,8 +85,11 @@ pub struct CarSpec {
     /// Natural frequency of each axle's springs, Hz.
     pub spring_hz_front: f32,
     pub spring_hz_rear: f32,
-    /// Damping ratio.
+    /// Damping ratio while the spring is compressed (bump).
     pub damping: f32,
+    /// Damping ratio while it extends (rebound): higher than bump, as on a
+    /// real car, so the body comes back down and stays down.
+    pub rebound_damping: f32,
     /// Anti-roll bars, in units of the axle's spring rate.
     pub roll_bar_front: f32,
     pub roll_bar_rear: f32,
@@ -181,6 +205,7 @@ impl Default for CarSpec {
             spring_hz_front: 1.8,
             spring_hz_rear: 2.0,
             damping: 0.45,
+            rebound_damping: 0.9,
             roll_bar_front: 0.5,
             roll_bar_rear: 0.25,
             roll_center: 0.15,
@@ -337,6 +362,20 @@ pub struct WheelState {
     pub spin_rate: f32,
 }
 
+impl WheelState {
+    /// How hard the tyre is sliding or spinning, 0 to 1: asked for more
+    /// than its grip, or turned past its peak slip angle.
+    pub fn sliding(&self, spec: &CarSpec) -> f32 {
+        if !self.grounded {
+            return 0.0;
+        }
+        let over = (self.usage - 1.0) / 0.4;
+        let peak = spec.peak_slip_deg.to_radians();
+        let past = (self.slip_angle.abs() - 1.3 * peak) / spec.falloff_deg.to_radians().max(0.01);
+        over.max(past).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Component, Clone, Debug)]
 pub struct CarState {
     pub wheels: [WheelState; 4],
@@ -363,6 +402,15 @@ pub struct CarState {
     pub throttle: f32,
     pub brake: f32,
     last_velocity: Vec3,
+    /// Touching a wall (anything static that isn't ground) last step.
+    pub on_wall: bool,
+    /// Knocks, for sound, shake and rumble: how many so far, and how hard
+    /// the last was, m/s. Thumps are a spring hitting its bump stop.
+    pub thumps: u32,
+    pub thump: f32,
+    bumped: bool,
+    pub wall_hits: u32,
+    pub wall_hit: f32,
 }
 
 impl Default for CarState {
@@ -385,6 +433,12 @@ impl Default for CarState {
             throttle: 0.0,
             brake: 0.0,
             last_velocity: Vec3::ZERO,
+            on_wall: false,
+            thumps: 0,
+            thump: 0.0,
+            bumped: false,
+            wall_hits: 0,
+            wall_hit: 0.0,
         }
     }
 }
@@ -428,7 +482,7 @@ fn sync_mass(mut cars: Query<(&CarSpec, &mut Mass, &mut AngularInertia, &mut Cen
     }
 }
 
-fn reset_cars(
+pub fn reset_cars(
     mut cars: Query<(
         &mut CarInput,
         &mut CarState,
@@ -453,18 +507,21 @@ fn reset_cars(
     }
 }
 
-fn drive(
+pub fn drive(
     time: Res<Time>,
     spatial: SpatialQuery,
-    mut cars: Query<(&CarSpec, &CarInput, &mut CarState, Forces)>,
+    collisions: Collisions,
+    bodies: Query<&RigidBody>,
+    mut cars: Query<(Entity, &CarSpec, &CarInput, &mut CarState, Forces)>,
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
         return;
     }
     let ground = SpatialQueryFilter::from_mask(Layer::Static);
-    for (spec, input, mut state, mut forces) in &mut cars {
+    for (entity, spec, input, mut state, mut forces) in &mut cars {
         let state = &mut *state;
+        wall_glance(entity, &collisions, &bodies, state, &mut forces);
         let pos = forces.position();
         let rot: Quat = forces.rotation();
         let inverse = rot.inverse();
@@ -511,6 +568,8 @@ fn drive(
         // Suspension: every wheel's ray, spring and damper.
         let mut compression = [0.0f32; 4];
         let mut contacts: [Option<(Vec3, Vec3)>; 4] = [None; 4];
+        // How fast each spring is being compressed, m/s.
+        let mut closing = [0.0f32; 4];
         for i in 0..4 {
             let anchor = pos + rot * (spec.mount(i) + Vec3::Y * (spec.bump_travel + RAY_HEADROOM));
             let rest = spec.bump_travel + RAY_HEADROOM + spec.wheel_radius;
@@ -520,32 +579,55 @@ fn drive(
                 .and_then(|down| spatial.cast_ray(anchor, down, reach, true, &ground));
             match hit {
                 Some(hit) => {
+                    // A triangle seen from below gives its normal downward.
+                    let normal = if hit.normal.dot(up) < 0.0 { -hit.normal } else { hit.normal };
                     compression[i] = rest - hit.distance;
-                    contacts[i] = Some((anchor - up * hit.distance, hit.normal));
+                    contacts[i] = Some((anchor - up * hit.distance, normal));
+                    // From the strut's own velocity against the surface it
+                    // stands on: right from the first step of a landing, and
+                    // without the spikes a difference of ray lengths has
+                    // where the ground has an edge.
+                    let v = forces.velocity_at_point(anchor);
+                    closing[i] = -v.dot(normal) / up.dot(normal).max(0.5);
                 }
                 None => compression[i] = -spec.droop_travel,
             }
         }
 
         let mut loads = [0.0f32; 4];
+        let mut thump = 0.0f32;
         for i in 0..4 {
             let Some((contact, _)) = contacts[i] else { continue };
             let corner_mass = spec.mass * spec.corner_share(i);
             let hz = if i < 2 { spec.spring_hz_front } else { spec.spring_hz_rear };
             let k = corner_mass * (TAU * hz).powi(2);
-            let c = 2.0 * spec.damping * (k * corner_mass).sqrt();
-            let wheel = &state.wheels[i];
-            let rate = if wheel.grounded { (compression[i] - wheel.compression) / dt } else { 0.0 };
+            let rate = closing[i];
+            let ratio = if rate > 0.0 { spec.damping } else { spec.rebound_damping };
+            let c = 2.0 * ratio * (k * corner_mass).sqrt();
             let bar = if i < 2 { spec.roll_bar_front } else { spec.roll_bar_rear };
             let other = compression[i ^ 1];
-            let mut force = corner_mass * g + k * compression[i] + c * rate + bar * k * (compression[i] - other);
+            let spring = corner_mass * g + k * compression[i] + bar * k * (compression[i] - other);
+            // A damper pushed once per step overshoots and rings if it is
+            // too stiff: never more than stops this corner within the step.
+            let cap = corner_mass * rate.abs() / dt;
+            let damper = (c * rate).clamp(-cap, cap);
             let past_bump = compression[i] - spec.bump_travel;
+            let mut stop = 0.0;
             if past_bump > 0.0 {
-                force += BUMP_STOP * corner_mass * past_bump;
+                thump = thump.max(rate);
+                stop = (BUMP_STOP * corner_mass * past_bump * (1.0 + BUMP_STOP_LOSS * rate)).max(0.0);
+                // It is far stiffer than one step can follow: at most stop
+                // this corner and let it part slowly, never throw it back.
+                stop = stop.min(corner_mass * (rate + BUMP_STOP_PART).max(0.0) / dt);
             }
-            loads[i] = force.max(0.0);
+            loads[i] = (spring + damper + stop).max(0.0);
             forces.apply_force_at_point(up * loads[i], contact + up * spec.wheel_radius);
         }
+        if thump > 1.0 && !state.bumped {
+            state.thumps += 1;
+            state.thump = thump;
+        }
+        state.bumped = thump > 0.0;
 
         // Tyres.
         let driven = [spec.drive_front * 0.5, spec.drive_front * 0.5, (1.0 - spec.drive_front) * 0.5, (1.0 - spec.drive_front) * 0.5];
@@ -568,21 +650,22 @@ fn drive(
                 continue;
             };
             let load = loads[i];
+            let corner_mass = spec.mass * spec.corner_share(i);
+            let static_load = corner_mass * g;
+            let grip_load = load.min(GRIP_LOAD_MAX * static_load);
             let heading = Quat::from_axis_angle(up, -wheel_steer) * forward;
             let along = (heading - normal * heading.dot(normal)).normalize_or_zero();
             let side = along.cross(normal);
             let v = forces.velocity_at_point(contact);
             let v_long = v.dot(along);
             let v_side = v.dot(side);
-            let corner_mass = spec.mass * spec.corner_share(i);
 
-            let static_load = corner_mass * g;
-            let sensitivity = (1.0 - spec.load_sensitivity * (load / static_load - 1.0)).clamp(0.5, 1.2);
+            let sensitivity = (1.0 - spec.load_sensitivity * (grip_load / static_load - 1.0)).clamp(0.5, 1.2);
             let mut mu = spec.grip * sensitivity;
             if !front {
                 mu *= spec.grip_rear;
             }
-            let limit = mu * load;
+            let limit = mu * grip_load;
 
             // Side force from the slip angle; never more than stops the
             // sideways motion within this step.
@@ -599,7 +682,7 @@ fn drive(
             let mut f_long = drive_force * driven[i];
             f_long = f_long.clamp(-limit * spec.traction_limit, limit * spec.traction_limit);
             let brake_share = if front { spec.brake_bias } else { 1.0 - spec.brake_bias } * 0.5;
-            let mut resist = brake * spec.brake_g * spec.mass * 9.81 * brake_share + spec.rolling_resistance * load;
+            let mut resist = brake * spec.brake_g * spec.mass * 9.81 * brake_share + spec.rolling_resistance * grip_load;
             if !front && input.handbrake > 0.5 {
                 resist += 0.8 * limit;
             }
@@ -713,6 +796,56 @@ fn drive(
             forces.apply_torque(up * yaw_accel * spec.yaw_stability * inertia.y * handbrake * fade);
         }
     }
+}
+
+/// Makes hitting a wall a glance: it costs speed and pushes the car off,
+/// instead of the solver's dead stop of the speed into the wall and the
+/// hard spin from a corner taking the whole impact.
+fn wall_glance(entity: Entity, collisions: &Collisions, bodies: &Query<&RigidBody>, state: &mut CarState, forces: &mut ForcesItem<'_, '_>) {
+    // The wall's normal, pointing out of the wall toward the car.
+    let mut out = Vec3::ZERO;
+    for pair in collisions.collisions_with(entity) {
+        if !pair.is_touching() {
+            continue;
+        }
+        let (other, sign) = if pair.body1 == Some(entity) { (pair.body2, -1.0) } else { (pair.body1, 1.0) };
+        if !other.and_then(|e| bodies.get(e).ok()).is_some_and(|b| b.is_static()) {
+            continue;
+        }
+        for manifold in &pair.manifolds {
+            let n = manifold.normal * sign;
+            // Steep enough to be a wall, not the ground or a ramp.
+            if n.y.abs() < 0.6 {
+                out += n;
+            }
+        }
+    }
+    let touching = out != Vec3::ZERO;
+    if touching {
+        let out = Vec3::new(out.x, 0.0, out.z).normalize_or_zero();
+        let velocity = forces.linear_velocity();
+        if !state.on_wall {
+            // The impact: what the car was doing the step before.
+            let impact = (-state.last_velocity.dot(out)).max(0.0);
+            state.wall_hits += 1;
+            state.wall_hit = impact;
+            let along = velocity - out * velocity.dot(out);
+            let keep = (1.0 - WALL_SCRUB * impact / along.length().max(1.0)).clamp(0.3, 1.0);
+            let bounce = (WALL_BOUNCE * impact).min(WALL_BOUNCE_MAX);
+            let glanced = along * keep + out * bounce.max(velocity.dot(out));
+            *forces.linear_velocity_mut() = glanced + Vec3::Y * velocity.y;
+            let rot: Quat = forces.rotation();
+            let forward = (rot * Vec3::NEG_Z).with_y(0.0).normalize_or_zero();
+            let travel = glanced.with_y(0.0).normalize_or_zero();
+            let turn = forward.cross(travel).y.atan2(forward.dot(travel));
+            forces.angular_velocity_mut().y = turn / WALL_ALIGN_TIME;
+        } else {
+            // Scraping along: no grinding spin.
+            let spin = forces.angular_velocity();
+            forces.angular_velocity_mut().y = spin.y * 0.9;
+        }
+    }
+    state.on_wall = touching;
 }
 
 /// Starts and ends drifts.

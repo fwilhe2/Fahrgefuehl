@@ -3,8 +3,10 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use avian3d::prelude::LinearVelocity;
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
+    post_process::motion_blur::MotionBlur,
     light::CascadeShadowConfigBuilder,
     prelude::*,
     transform::TransformSystems,
@@ -22,6 +24,7 @@ impl Plugin for ViewPlugin {
         app.insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.88)))
             .insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() })
             .init_resource::<ViewSettings>()
+            .init_resource::<Shake>()
             .add_systems(Startup, setup)
             .add_systems(Update, (dress_cars, toggles, gizmos))
             .add_systems(PostUpdate, (place_wheels, chase).before(TransformSystems::Propagate));
@@ -40,6 +43,14 @@ pub struct ViewSettings {
     pub swing: f32,
     /// How much the camera looks along the direction of travel instead of the heading.
     pub drift_look: f32,
+    /// How stiffly the camera follows the car up and down, 1/s. It keeps
+    /// pace with steady climbs and falls; a landing's sudden stop carries
+    /// it on a little further down before it catches up (higher: less).
+    pub vertical_follow: f32,
+    /// How much knocks and speed shake the camera (0 = not at all).
+    pub shake: f32,
+    /// Motion blur: the share of a frame the shutter is open (0 = off).
+    pub motion_blur: f32,
 }
 
 impl Default for ViewSettings {
@@ -53,6 +64,9 @@ impl Default for ViewSettings {
             height: 2.0,
             swing: 5.0,
             drift_look: 0.4,
+            vertical_follow: 12.0,
+            shake: 1.0,
+            motion_blur: 0.5,
         }
     }
 }
@@ -68,17 +82,34 @@ pub enum CameraMode {
 struct Chase {
     yaw: f32,
     speed: f32,
+    /// The height it follows, and how fast that moves.
+    y: f32,
+    vy: f32,
     ready: bool,
 }
 
 #[derive(Component)]
 struct WheelLook(usize);
 
+/// The car's body, without the wheels.
+#[derive(Component)]
+pub struct BodyLook;
+
+/// Camera shake: 0 to 1, squared into an offset. Knocks add to it, it
+/// fades by itself.
+#[derive(Resource, Default)]
+pub struct Shake {
+    pub trauma: f32,
+    /// Speed's own small buzz, 0 to 1.
+    pub buzz: f32,
+}
+
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), near: 0.1, far: 5000.0, ..default() }),
         Tonemapping::TonyMcMapface,
+        MotionBlur { shutter_angle: 0.5, samples: 2 },
         Transform::from_xyz(0.0, 3.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
         Chase::default(),
     ));
@@ -110,22 +141,26 @@ fn dress_cars(
 
         let half = CHASSIS / 2.0;
         commands.entity(entity).insert(Visibility::default()).with_children(|car| {
-            // Slimmer and higher than the collider, so the wheels show.
-            car.spawn((Mesh3d(meshes.add(Cuboid::new(spec.track_width - 0.06, 0.44, CHASSIS.z))), MeshMaterial3d(paint.clone()), Transform::from_xyz(0.0, 0.06, 0.0)));
-            car.spawn((
-                Mesh3d(meshes.add(Cuboid::new(1.6, 0.45, 2.1))),
-                MeshMaterial3d(glass),
-                Transform::from_xyz(0.0, half.y + 0.2, 0.35),
-            ));
-            car.spawn((
-                Mesh3d(meshes.add(Cuboid::new(1.5, 0.06, 1.7))),
-                MeshMaterial3d(paint),
-                Transform::from_xyz(0.0, half.y + 0.44, 0.45),
-            ));
-            for x in [-0.65, 0.65] {
-                car.spawn((Mesh3d(meshes.add(Cuboid::new(0.35, 0.12, 0.05))), MeshMaterial3d(light.clone()), Transform::from_xyz(x, 0.1, -half.z)));
-                car.spawn((Mesh3d(meshes.add(Cuboid::new(0.4, 0.1, 0.05))), MeshMaterial3d(tail.clone()), Transform::from_xyz(x, 0.12, half.z)));
-            }
+            // The body leans on a pivot of its own, a little more than the
+            // physics does (see `juice`); the wheels don't.
+            car.spawn((BodyLook, Transform::default(), Visibility::default())).with_children(|body| {
+                // Slimmer and higher than the collider, so the wheels show.
+                body.spawn((Mesh3d(meshes.add(Cuboid::new(spec.track_width - 0.06, 0.44, CHASSIS.z))), MeshMaterial3d(paint.clone()), Transform::from_xyz(0.0, 0.06, 0.0)));
+                body.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(1.6, 0.45, 2.1))),
+                    MeshMaterial3d(glass),
+                    Transform::from_xyz(0.0, half.y + 0.2, 0.35),
+                ));
+                body.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(1.5, 0.06, 1.7))),
+                    MeshMaterial3d(paint),
+                    Transform::from_xyz(0.0, half.y + 0.44, 0.45),
+                ));
+                for x in [-0.65, 0.65] {
+                    body.spawn((Mesh3d(meshes.add(Cuboid::new(0.35, 0.12, 0.05))), MeshMaterial3d(light.clone()), Transform::from_xyz(x, 0.1, -half.z)));
+                    body.spawn((Mesh3d(meshes.add(Cuboid::new(0.4, 0.1, 0.05))), MeshMaterial3d(tail.clone()), Transform::from_xyz(x, 0.12, half.z)));
+                }
+            });
             let radius = spec.wheel_radius;
             for i in 0..4 {
                 car.spawn((WheelLook(i), Transform::from_translation(spec.mount(i)), Visibility::default()))
@@ -174,12 +209,15 @@ fn toggles(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<ViewSettings>) 
 fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
-    car: Single<(&Transform, &CarState), With<Player>>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Chase), Without<Player>>,
+    car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Chase, &mut MotionBlur), Without<Player>>,
+    shake: Res<Shake>,
 ) {
     let dt = time.delta_secs();
-    let (car_tf, state) = *car;
-    let (mut cam_tf, mut projection, mut chase) = camera.into_inner();
+    let (car_tf, state, velocity) = *car;
+    let (mut cam_tf, mut projection, mut chase, mut blur) = camera.into_inner();
+    blur.shutter_angle = settings.motion_blur;
+    blur.samples = if settings.motion_blur > 0.0 { 2 } else { 0 };
 
     let forward = car_tf.rotation * Vec3::NEG_Z;
     let heading = (-forward.x).atan2(-forward.z);
@@ -188,6 +226,7 @@ fn chase(
     let target = heading - state.body_slip * settings.drift_look;
     if !chase.ready {
         chase.yaw = heading;
+        chase.y = car_tf.translation.y;
         chase.ready = true;
     }
     let mut delta = (target - chase.yaw) % std::f32::consts::TAU;
@@ -204,18 +243,43 @@ fn chase(
     let fast = (chase.speed / 75.0).clamp(0.0, 1.0);
     let fov = settings.fov_slow + (settings.fov_fast - settings.fov_slow) * fast * fast.sqrt();
     let car_pos = car_tf.translation;
+
+    // Height: a critically damped spring toward the car's, fed its vertical
+    // speed, so it lags only when that speed changes suddenly. Stepped
+    // finely enough to stay stable on a slow frame.
+    let w = settings.vertical_follow.max(1.0);
+    let steps = (dt * 240.0).ceil().max(1.0);
+    let h = dt / steps;
+    for _ in 0..steps as usize {
+        let pull = w * w * (car_pos.y - chase.y) + 2.0 * w * (velocity.y - chase.vy);
+        chase.vy += pull * h;
+        chase.y += chase.vy * h;
+    }
+    // A reset teleports the car: don't trail far behind it.
+    chase.y = chase.y.clamp(car_pos.y - 1.0, car_pos.y + 1.0);
+
     match settings.camera {
         CameraMode::Chase | CameraMode::Far => {
             let far = if settings.camera == CameraMode::Far { 1.6 } else { 1.0 };
             let distance = (settings.distance + chase.speed * 0.012) * far;
-            let eye = car_pos - dir * distance + Vec3::Y * settings.height * far;
+            let follow = Vec3::new(car_pos.x, chase.y, car_pos.z);
+            let eye = follow - dir * distance + Vec3::Y * settings.height * far;
             cam_tf.translation = eye;
-            cam_tf.look_at(car_pos + Vec3::Y * 0.8 + dir * 2.5, Vec3::Y);
+            cam_tf.look_at(follow + Vec3::Y * 0.8 + dir * 2.5, Vec3::Y);
         }
         CameraMode::Hood => {
             cam_tf.translation = car_tf.transform_point(Vec3::new(0.0, 0.75, -0.6));
             cam_tf.rotation = car_tf.rotation;
         }
+    }
+    // Shake: a few incommensurate sines, so it never repeats visibly.
+    let amount = (shake.trauma * shake.trauma + 0.15 * shake.buzz) * settings.shake;
+    if amount > 0.0 {
+        let t = time.elapsed_secs();
+        let wave = |f: f32, p: f32| (t * f + p).sin() * 0.6 + (t * f * 2.31 + p * 1.7).sin() * 0.4;
+        let right = cam_tf.rotation * Vec3::X;
+        cam_tf.translation += (right * wave(31.0, 0.0) + Vec3::Y * wave(27.0, 1.3)) * 0.12 * amount;
+        cam_tf.rotate_local_z(wave(19.0, 2.1) * 0.03 * amount);
     }
     if let Projection::Perspective(p) = &mut *projection {
         p.fov = fov.to_radians();

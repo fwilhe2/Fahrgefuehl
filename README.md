@@ -9,7 +9,17 @@ cargo run                         # drive; loads presets/sports.ron
 cargo run -- presets/other.ron    # drive another preset
 cargo run -- bench                # scripted manoeuvres, no window: the numbers to tune against
 RACING_TRACE=drift cargo run -- bench   # …and print one manoeuvre (drift, flick, liftoff) every 0.1 s
+cargo run -- bench-jump           # only the landings: drops, the ramp, the humps
+RACING_TRACE=jump cargo run -- bench-jump   # …every step of each landing (or humps: the run at 50 km/h)
+cargo run -- bench-wall           # only the wall glances
+cargo run -- bench-lap            # the bot drives three laps of the circuit: lap times to compare tunings
+cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded drive, headless
 ```
+
+The car starts on the grid of the circuit: 2.6 km with a fast sweeper, a
+chicane, a hairpin, a crest and a banked 180°, walls on both sides, a lap
+timer with three sectors. `T` switches to the proving ground (runway,
+wall, slalom, skidpad, humps, jump) and back.
 
 Needs `systemd-devel` (libudev, for gamepads) on Fedora.
 
@@ -25,6 +35,10 @@ Needs `systemd-devel` (libudev, for gamepads) on Fedora.
 | Camera (chase, far, hood) | C | |
 | Force gizmos | G | |
 | Tuning panel / telemetry | F1 / F2 | |
+| Circuit / proving ground | T | |
+| Let the bot drive | B | |
+| Record a drive / replay it | F5 / F6 | |
+| Mute | M | |
 
 ## Tuning
 
@@ -33,10 +47,11 @@ change applies immediately. Save the result as a preset; presets are RON
 files in `presets/`, and the panel lists them for loading. `sports.ron` is
 written from the code's defaults when missing.
 
-The car model (`src/car.rs`): four ray-cast wheels with spring, damper and
-anti-roll bar; tyre side force from slip angle with a peak and a gentle
-fall-off; friction circle; engine torque curve and automatic gearbox; drag
-and downforce. On top, the arcade layer, each part with its own slider:
+The car model (`src/car.rs`): four ray-cast wheels with spring, damper
+(softer in bump than in rebound), anti-roll bar and a bump stop that soaks
+up a landing instead of springing the car back up; tyre side force from
+slip angle with a peak and a gentle fall-off; friction circle; engine
+torque curve and automatic gearbox; drag and downforce. On top, the arcade layer, each part with its own slider:
 - steering lock that narrows with speed and is capped where the front
   tyres give their most grip
 - countersteer assist
@@ -47,13 +62,28 @@ and downforce. On top, the arcade layer, each part with its own slider:
 - extra gravity
 - self-levelling in the air
 
+## Feel
+
+Sound is synthesised from the car's state, nothing is loaded: engine from
+the revs and throttle, tyre squeal from sliding, wind and road from speed,
+thumps on bump-stop hits, crunch and scrape on walls. Pitch and volume are
+on the tuning panel. Skid marks and smoke come from sliding tyres; the
+camera shakes on knocks; the visual body leans a little more than the
+physics does; motion blur; the gamepad rumbles with sliding and knocks.
+
+Walls are glanced off: a hit costs speed by how steep it is and turns the
+car along the wall instead of spinning it.
+
 ## Checks without a window
 
 ```sh
 RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0.6" RACING_GIZMOS=1 cargo run
 ```
 
-`RACING_PANEL=1` opens both panels.
+`RACING_PANEL=1` opens both panels. `RACING_DRIVE=bot` lets the bot drive,
+`RACING_REPLAY=replays/drift-demo.ron` plays a recording, `RACING_SOUND=off`
+keeps it quiet (screenshot runs are always quiet). `RACING_START=-110,-20` starts the car
+at that x,z instead, here in front of the jump.
 
 `RACING_FPS=1` prints frames per second, the worst frame and the CPU time
 spent in physics, once a second.

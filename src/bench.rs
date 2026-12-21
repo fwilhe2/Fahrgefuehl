@@ -8,7 +8,9 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 
 use crate::{
     SimPlugin,
-    car::{CarInput, CarSpec, CarState, PHYSICS_HZ, car_bundle, gear_top_speed},
+    replay::Recording,
+    circuit::{self, Circuit, LapTimer},
+    car::{self, CarInput, CarSpec, CarState, PHYSICS_HZ, car_bundle, gear_top_speed},
     track,
 };
 
@@ -45,24 +47,48 @@ struct Snap {
 
 impl Sim {
     fn new(spec: &CarSpec, speed: f32) -> Self {
+        let features = std::env::var_os("RACING_BENCH_TRACK").is_some();
+        Self::at(spec, speed, Vec3::new(0.0, 0.66, 1500.0), features)
+    }
+
+    /// A car at `start` rolling toward −z at `speed`, settled on its springs.
+    fn at(spec: &CarSpec, speed: f32, start: Vec3, features: bool) -> Self {
+        Self::with(spec, speed, Transform::from_translation(start), features, None)
+    }
+
+    /// A car on the circuit's grid.
+    fn on_circuit(spec: &CarSpec) -> Self {
+        let circuit = Circuit::build();
+        let grid = circuit.grid();
+        Self::with(spec, 0.0, grid, false, Some(circuit))
+    }
+
+    fn with(spec: &CarSpec, speed: f32, start: Transform, features: bool, circuit: Option<Circuit>) -> Self {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / PHYSICS_HZ)));
         track::spawn_ground(&mut app.world_mut().commands());
-        if std::env::var_os("RACING_BENCH_TRACK").is_some() {
+        if features {
             track::spawn_features(&mut app.world_mut().commands());
+        }
+        if let Some(circuit) = circuit {
+            circuit::spawn_circuit(&mut app.world_mut().commands(), &circuit);
+            app.insert_resource(circuit);
         }
         app.world_mut().flush();
         let car = app
             .world_mut()
-            .spawn((car_bundle(spec.clone(), Transform::from_xyz(0.0, 0.66, 1500.0)), LinearVelocity(Vec3::NEG_Z * speed)))
+            .spawn((car_bundle(spec.clone(), start), LinearVelocity(start.rotation * Vec3::NEG_Z * speed), LapTimer::default()))
             .id();
         app.finish();
         app.cleanup();
         let mut sim = Self { app, car, t: 0.0, trace: false };
         // Settle on the springs, holding speed.
         for _ in 0..(0.6 * PHYSICS_HZ) as usize {
-            sim.app.world_mut().get_mut::<LinearVelocity>(car).unwrap().0.z = -speed;
+            // Hold the speed along the ground; the springs settle freely.
+            let held = start.rotation * Vec3::NEG_Z * speed;
+            let mut velocity = sim.app.world_mut().get_mut::<LinearVelocity>(car).unwrap();
+            (velocity.0.x, velocity.0.z) = (held.x, held.z);
             sim.step(CarInput::default());
         }
         sim.t = 0.0;
@@ -290,4 +316,334 @@ pub fn run(spec: CarSpec) {
             recovered.map_or("never".into(), |t| format!("{t:.2} s")), if spun { "   SPUN" } else { "" });
     }
 
+    landing(&spec);
+    walls(&spec);
+    laps(&spec);
+}
+
+/// How a car came down from a jump or a drop.
+#[derive(Default)]
+struct Landing {
+    /// Airtime before the first touchdown, s.
+    airtime: f32,
+    /// Times all four wheels left the ground again after touchdown, and
+    /// the longest of those hops, s.
+    hops: u32,
+    longest_hop: f32,
+    /// Fastest the body rose after touchdown, m/s.
+    rebound_speed: f32,
+    /// Highest the centre of mass rose above where it settled, m.
+    rebound_height: f32,
+    /// Most any spring was compressed past ride height, m.
+    compression: f32,
+    /// Lowest corner of the chassis box above the ground, m (≤ 0: it hit).
+    clearance: f32,
+    /// Hardest vertical deceleration, g.
+    peak_g: f32,
+    /// After touchdown, until the body stops moving up and down, s.
+    settle: Option<f32>,
+    /// Body slip, degrees, from just before touchdown on: (time since, slip).
+    slips: Vec<(f32, f32)>,
+}
+
+impl Landing {
+    /// Watches the car until 3 s after its first touchdown, giving it
+    /// `input` every step.
+    fn watch(sim: &mut Sim, mut input: impl FnMut(&Sim) -> CarInput) -> Self {
+        let mut out = Self { clearance: f32::MAX, ..default() };
+        let mut flying = 0.0f32;
+        let mut landed_at = None;
+        let mut hop = 0.0f32;
+        let mut last_vy = 0.0;
+        let mut ys = Vec::new();
+        let start = sim.t;
+        while sim.t < start + 12.0 {
+            let s = sim.step(input(sim));
+            let world = sim.app.world();
+            let vy = world.get::<LinearVelocity>(sim.car).unwrap().0.y;
+            let rot = world.get::<Rotation>(sim.car).unwrap().0;
+            let state = world.get::<CarState>(sim.car).unwrap();
+            let Some(landed) = landed_at else {
+                if s.airborne {
+                    flying += DT;
+                    out.slips = vec![(-DT, s.body_slip.abs())];
+                } else if flying > 0.05 {
+                    out.airtime = flying;
+                    landed_at = Some(sim.t);
+                    out.slips.push((0.0, s.body_slip.abs()));
+                }
+                last_vy = vy;
+                continue;
+            };
+            let since = sim.t - landed;
+            if since > 3.0 {
+                break;
+            }
+            if s.airborne {
+                if hop == 0.0 {
+                    out.hops += 1;
+                }
+                hop += DT;
+                out.longest_hop = out.longest_hop.max(hop);
+            } else {
+                hop = 0.0;
+            }
+            out.rebound_speed = out.rebound_speed.max(vy);
+            out.peak_g = out.peak_g.max((vy - last_vy) / DT / 9.81);
+            last_vy = vy;
+            for w in &state.wheels {
+                out.compression = out.compression.max(w.compression);
+            }
+            let half = car::CHASSIS / 2.0;
+            for corner in [-1.0, 1.0].into_iter().flat_map(|x| [-1.0, 1.0].map(|z| Vec3::new(x * half.x, -half.y, z * half.z))) {
+                out.clearance = out.clearance.min(s.position.y + (rot * corner).y);
+            }
+            ys.push((since, s.position.y, vy));
+            out.slips.push((since, s.body_slip.abs()));
+            if trace_jump() {
+                let c: Vec<String> = state.wheels.iter().map(|w| if w.grounded { format!("{:+.3}", w.compression) } else { "  air ".into() }).collect();
+                println!("      {:5.3}  y {:5.3}  vy {:+6.2}  pitch {:+5.1}°  {}", since, s.position.y, vy, s.pitch, c.join(" "));
+            }
+        }
+        let rest = ys.last().map_or(0.0, |l| l.1);
+        out.rebound_height = ys.iter().map(|y| y.1 - rest).fold(0.0, f32::max);
+        out.settle = ys.iter().rev().find(|y| y.2.abs() > 0.1).map(|y| y.0);
+        out
+    }
+
+    fn print(&self, what: &str) {
+        println!("  {what:<12} air {:4.2} s   hops {} (longest {:4.2} s)   rebound {:4.2} m/s {:4.2} m   compression {:4.2} m   clearance {:+5.2} m   peak {:4.1} g   settled {}",
+            self.airtime, self.hops, self.longest_hop, self.rebound_speed, self.rebound_height, self.compression,
+            self.clearance, self.peak_g, self.settle.map_or("never".into(), |t| format!("{t:.2} s")));
+    }
+}
+
+fn trace_jump() -> bool {
+    tracing("jump")
+}
+
+/// Drops from a height and runs over the ramp: does the car land, or
+/// bounce?
+pub fn landing(spec: &CarSpec) {
+    println!("\nlanding: from rest, and over the 12° ramp holding speed");
+    for drop in [0.5, 1.0, 2.0] {
+        let mut sim = Sim::at(spec, 0.0, Vec3::new(0.0, 0.66, 1500.0), false);
+        let world = sim.app.world_mut();
+        world.get_mut::<Position>(sim.car).unwrap().0.y += drop;
+        world.get_mut::<LinearVelocity>(sim.car).unwrap().0 = Vec3::ZERO;
+        world.get_mut::<AngularVelocity>(sim.car).unwrap().0 = Vec3::ZERO;
+        Landing::watch(&mut sim, |_| CarInput::default()).print(&format!("drop {drop} m"));
+    }
+    // Coming down sideways: at 90 km/h, travelling 20° off the heading.
+    {
+        let v = 90.0 / 3.6;
+        let mut sim = Sim::at(spec, v, Vec3::new(0.0, 0.66, 1500.0), false);
+        let world = sim.app.world_mut();
+        world.get_mut::<Position>(sim.car).unwrap().0.y += 1.0;
+        world.get_mut::<LinearVelocity>(sim.car).unwrap().0 = Quat::from_rotation_y(20f32.to_radians()) * Vec3::NEG_Z * v;
+        world.get_mut::<AngularVelocity>(sim.car).unwrap().0 = Vec3::ZERO;
+        let landing = Landing::watch(&mut sim, |_| CarInput::default());
+        landing.print("sideways 1 m");
+        let at = |t: f32| landing.slips.iter().find(|s| s.0 >= t).map_or(0.0, |s| s.1);
+        println!("  {:<12} body slip just before touchdown {:.1}°, after 0.02 s {:.1}°, 0.1 s {:.1}°, 0.3 s {:.1}°, 0.6 s {:.1}°",
+            "", at(-1.0), at(0.02), at(0.1), at(0.3), at(0.6));
+    }
+    for speed_kmh in [60.0, 90.0, 120.0, 160.0] {
+        let v = speed_kmh / 3.6;
+        // Settling rolls the car 0.6 s; start so that it then has 50 m to the ramp.
+        let start = Vec3::new(-110.0, 0.66, -112.0 + 50.0 + 0.6 * v);
+        let mut sim = Sim::at(spec, v, start, true);
+        Landing::watch(&mut sim, |sim| sim.cruise(v, 0.0)).print(&format!("ramp {speed_kmh} km/h"));
+    }
+
+    // The ten humps across the left lane, 8 to 31 cm tall.
+    println!("\nhumps: the ten across the left lane, holding speed");
+    for speed_kmh in [50.0, 90.0, 130.0] {
+        let v = speed_kmh / 3.6;
+        let start = Vec3::new(-60.0, 0.66, -60.0 + 30.0 + 0.6 * v);
+        let mut sim = Sim::at(spec, v, start, true);
+        let (mut air, mut hops, mut longest, mut flight) = (0.0f32, 0, 0.0f32, 0.0f32);
+        let (mut compression, mut pitch, mut vy_max) = (0.0f32, 0.0f32, 0.0f32);
+        let mut s = sim.snap();
+        while s.position.z > -215.0 && sim.t < 20.0 {
+            s = sim.step(sim.cruise(v, 0.0));
+            if s.airborne {
+                if flight == 0.0 {
+                    hops += 1;
+                }
+                flight += DT;
+                air += DT;
+                longest = longest.max(flight);
+            } else {
+                flight = 0.0;
+            }
+            let world = sim.app.world();
+            let state = world.get::<CarState>(sim.car).unwrap();
+            for w in &state.wheels {
+                compression = compression.max(w.compression);
+            }
+            pitch = pitch.max(s.pitch.abs());
+            if tracing("humps") && speed_kmh == 50.0 {
+                let c: Vec<String> = state.wheels.iter().map(|w| if w.grounded { format!("{:+.3}", w.compression) } else { "  air ".into() }).collect();
+                println!("      z {:7.2}  y {:5.3}  vy {:+6.2}  pitch {:+5.1}°  {}", s.position.z, s.position.y, world.get::<LinearVelocity>(sim.car).unwrap().0.y, s.pitch, c.join(" "));
+            }
+            vy_max = vy_max.max(world.get::<LinearVelocity>(sim.car).unwrap().0.y.abs());
+        }
+        println!("  {:>4.0} km/h   in the air {:4.2} s in {} hops (longest {:4.2} s)   compression {:4.2} m   pitch {:4.1}°   vertical speed {:4.2} m/s   speed after {:.0} km/h",
+            speed_kmh, air, hops, longest, compression, pitch, vy_max, kmh(s.state_speed));
+    }
+}
+
+/// Into the runway's wall at an angle, hands off the wheel: a glance should
+/// cost some speed, not spin the car or stop it.
+pub fn walls(spec: &CarSpec) {
+    println!("\nwall: into the runway's wall at 150 km/h, half throttle, no steering");
+    for angle in [10.0f32, 20.0, 35.0] {
+        let v = 150.0 / 3.6;
+        let mut sim = Sim::at(spec, v, Vec3::new(-4.0, 0.66, -150.0), true);
+        let turn = Quat::from_rotation_y(angle.to_radians());
+        let world = sim.app.world_mut();
+        let rot = world.get::<Rotation>(sim.car).unwrap().0;
+        world.get_mut::<Rotation>(sim.car).unwrap().0 = turn * rot;
+        world.get_mut::<LinearVelocity>(sim.car).unwrap().0 = turn * Vec3::NEG_Z * v;
+        let (mut yaw, mut slip, mut spun) = (0.0f32, 0.0f32, false);
+        let mut hit: Option<(f32, f32)> = None;
+        let mut after = None;
+        let mut s = sim.snap();
+        while sim.t < 3.0 {
+            s = sim.step(CarInput { throttle: 0.5, ..default() });
+            let velocity = sim.app.world().get::<LinearVelocity>(sim.car).unwrap().0;
+            if hit.is_none() && s.position.x < -9.5 {
+                hit = Some((sim.t, velocity.length()));
+            }
+            if let Some((t, _)) = hit {
+                yaw = yaw.max(s.yaw_rate.abs());
+                slip = slip.max(s.body_slip.abs());
+                spun |= s.body_slip.abs() > 90.0 || s.state_speed < 0.0;
+                if after.is_none() && sim.t > t + 0.5 {
+                    after = Some((velocity.length(), velocity.x));
+                }
+            }
+        }
+        let rot = sim.app.world().get::<Rotation>(sim.car).unwrap().0;
+        let forward = rot * Vec3::NEG_Z;
+        let heading = (-forward.x).atan2(-forward.z).to_degrees();
+        let (before, (speed, away)) = (hit.map_or(0.0, |h| h.1), after.unwrap_or_default());
+        println!("  {:>3.0}°   {:>3.0} → {:>3.0} km/h 0.5 s after   peak yaw {:>4.0}°/s   peak slip {:>4.1}°   moving {:+4.1} m/s off it   after 3 s: heading {:+5.1}° (+: into it), {:4.1} m from it{}",
+            angle, kmh(before), kmh(speed), yaw, slip, away, heading, s.position.x + 13.7 - car::CHASSIS.x / 2.0, if spun { "   SPUN" } else { "" });
+    }
+}
+
+/// The bot drives three laps of the circuit: lap times to compare tunings
+/// by, and a check that the circuit can be driven.
+pub fn laps(spec: &CarSpec) {
+    println!("\ncircuit: the bot drives three laps from the grid");
+    let mut sim = Sim::on_circuit(spec);
+    sim.trace = false;
+    let trace = tracing("lap");
+    let (mut walls, mut on_wall, mut stuck, mut slow, mut slip, mut air, mut flying) = (0, false, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut reported = 0;
+    while sim.t < 400.0 {
+        let world = sim.app.world();
+        let circuit = world.resource::<Circuit>();
+        let state = world.get::<CarState>(sim.car).unwrap();
+        let timer = world.get::<LapTimer>(sim.car).unwrap();
+        let pos = world.get::<Position>(sim.car).unwrap().0;
+        let rot = world.get::<Rotation>(sim.car).unwrap().0;
+        let mut input = circuit::pilot(circuit, spec, state, pos, rot, timer.at);
+        if trace && (sim.t * 4.0).fract() < DT * 4.0 {
+            let i = timer.at.unwrap_or(0);
+            let off = (pos - circuit.samples[i].pos).dot(circuit.samples[i].right);
+            println!("    t {:6.1}  at {:5.0} m  off {:+5.1} m  {:5.0} km/h (plan {:5.0})  steer {:+.2} t {:.2} b {:.2}  slip {:+5.1}°  yaw {:+5.1} asked {:+5.1}  y {:4.2}",
+                sim.t, i as f32 * circuit::STEP, off, kmh(state.speed), kmh(circuit.plan[i]), input.steer, input.throttle, input.brake, state.body_slip.to_degrees(),
+                state.yaw_rate.to_degrees(), state.yaw_target.to_degrees(), pos.y);
+        }
+        slow = if state.speed.abs() < 2.0 && sim.t > 3.0 { slow + DT } else { 0.0 };
+        if slow > 3.0 {
+            input.reset = true;
+            stuck += 1;
+            slow = 0.0;
+        }
+        let s = sim.step(input);
+        let state = sim.app.world().get::<CarState>(sim.car).unwrap().clone();
+        if state.on_wall && !on_wall {
+            walls += 1;
+            if trace || tracing("walls") {
+                let at = sim.app.world().get::<LapTimer>(sim.car).unwrap().at.unwrap_or(0);
+                let pos = sim.app.world().get::<Position>(sim.car).unwrap().0;
+                println!("    wall at {:.0} m, {:.0} km/h, car at {:.1},{:.2},{:.1}", at as f32 * circuit::STEP, kmh(state.speed), pos.x, pos.y, pos.z);
+                let car = sim.car;
+                let _ = bevy::ecs::system::RunSystemOnce::run_system_once(sim.app.world_mut(), move |collisions: Collisions, names: Query<&Name>| {
+                    for pair in collisions.collisions_with(car).filter(|p| p.is_touching()) {
+                        let other = if pair.collider1 == car { pair.collider2 } else { pair.collider1 };
+                        let normals: Vec<String> = pair.manifolds.iter().map(|m| format!("{:.2},{:.2},{:.2} pts {}", m.normal.x, m.normal.y, m.normal.z, m.points.len())).collect();
+                        println!("      touching {:?}: {}", names.get(other).map(|n| n.to_string()), normals.join("; "));
+                    }
+                });
+            }
+        }
+        on_wall = state.on_wall;
+        slip = slip.max(s.body_slip.abs());
+        flying = if s.airborne { flying + DT } else { 0.0 };
+        air = air.max(flying);
+        let timer = sim.app.world().get::<LapTimer>(sim.car).unwrap().clone();
+        if timer.laps > reported {
+            reported = timer.laps;
+            let sectors: Vec<String> = timer.last_sectors.iter().map(|t| t.map_or("-".into(), |t| format!("{t:.2}"))).collect();
+            println!("  lap {}  {}   sectors {}   walls touched {}   resets {}   worst slip {:.0}°   longest airtime {:.2} s",
+                timer.laps, circuit::clock(timer.last.unwrap_or(0.0)), sectors.join(" / "), walls, stuck, slip, air);
+            (walls, stuck, slip, air) = (0, 0, 0.0, 0.0);
+            if timer.laps >= 3 {
+                break;
+            }
+        }
+    }
+    if reported < 3 {
+        let pos = sim.app.world().get::<Position>(sim.car).unwrap().0;
+        println!("  only {reported} laps in {:.0} s; car at {:.0},{:.1},{:.0}", sim.t, pos.x, pos.y, pos.z);
+    }
+}
+
+/// Drives a recording headless, on the full ground with the circuit, and
+/// says what the car did: the same inputs against another tuning.
+pub fn replay(spec: &CarSpec, path: &std::path::Path) {
+    let recording = match Recording::load(path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("could not load {}: {e}", path.display());
+            return;
+        }
+    };
+    if (recording.hz - PHYSICS_HZ).abs() > 1e-6 {
+        println!("note: recorded at {} Hz, replayed at {} Hz", recording.hz, PHYSICS_HZ);
+    }
+    let mut sim = Sim::with(spec, 0.0, Transform::default(), true, Some(Circuit::build()));
+    {
+        let world = sim.app.world_mut();
+        let mut q = world.query::<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState)>();
+        let (mut pos, mut rot, mut lin, mut ang, mut state) = q.get_mut(world, sim.car).unwrap();
+        recording.place(&mut pos, &mut rot, &mut lin, &mut ang, &mut state);
+    }
+    println!("replay {}: {:.1} s", path.display(), recording.steps as f64 / recording.hz);
+    let (mut slip, mut top, mut walls, mut on_wall) = (0.0f32, 0.0f32, 0, false);
+    let mut step = 0;
+    while let Some(input) = recording.input(step) {
+        let s = sim.step(input);
+        step += 1;
+        slip = slip.max(s.body_slip.abs());
+        top = top.max(s.state_speed.abs());
+        let state = sim.app.world().get::<CarState>(sim.car).unwrap();
+        if state.on_wall && !on_wall {
+            walls += 1;
+        }
+        on_wall = state.on_wall;
+        if step % (PHYSICS_HZ as u32) == 0 && tracing("replay") {
+            println!("    t {:5.1}  {:5.0} km/h  slip {:+5.1}°  at {:.0},{:.0}", sim.t, kmh(s.state_speed), s.body_slip, s.position.x, s.position.z);
+        }
+    }
+    let end = sim.snap();
+    let timer = sim.app.world().get::<LapTimer>(sim.car).unwrap();
+    let laps = if timer.laps > 0 { format!("   laps {}, best {}", timer.laps, circuit::clock(timer.best.unwrap_or(0.0))) } else { String::new() };
+    println!("  top {:.0} km/h   worst body slip {:.0}°   walls touched {}   ends at {:.0},{:.0} at {:.0} km/h{}",
+        kmh(top), slip, walls, end.position.x, end.position.z, kmh(end.state_speed), laps);
 }

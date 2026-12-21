@@ -144,6 +144,7 @@ fn tuning_panel(
     mut spec: Single<&mut CarSpec, With<Player>>,
     mut input: ResMut<InputTuning>,
     mut view: ResMut<ViewSettings>,
+    mut sound: ResMut<crate::sound::SoundSettings>,
 ) -> Result {
     if !panels.tuning {
         return Ok(());
@@ -217,7 +218,8 @@ fn tuning_panel(
             egui::CollapsingHeader::new("Suspension").show(ui, |ui| {
                 slider(ui, &mut s.spring_hz_front, 0.5..=5.0, "spring front (Hz)");
                 slider(ui, &mut s.spring_hz_rear, 0.5..=5.0, "spring rear (Hz)");
-                slider(ui, &mut s.damping, 0.05..=1.5, "damping ratio");
+                slider(ui, &mut s.damping, 0.05..=1.5, "damping bump");
+                slider(ui, &mut s.rebound_damping, 0.05..=2.0, "damping rebound");
                 slider(ui, &mut s.roll_bar_front, 0.0..=3.0, "roll bar front");
                 slider(ui, &mut s.roll_bar_rear, 0.0..=3.0, "roll bar rear");
                 slider(ui, &mut s.bump_travel, 0.02..=0.3, "bump travel (m)");
@@ -259,6 +261,10 @@ fn tuning_panel(
                 slider(ui, &mut input.key_steer_fall, 1.0..=30.0, "key steer out (1/s)");
                 slider(ui, &mut input.key_pedal_rise, 1.0..=30.0, "key pedal in (1/s)");
             });
+            egui::CollapsingHeader::new("Sound").default_open(true).show(ui, |ui| {
+                slider(ui, &mut sound.pitch, 0.3..=2.0, "engine pitch");
+                slider(ui, &mut sound.volume, 0.0..=1.5, "volume (M mutes)");
+            });
             egui::CollapsingHeader::new("Camera").show(ui, |ui| {
                 slider(ui, &mut view.fov_slow, 40.0..=90.0, "fov slow (°)");
                 slider(ui, &mut view.fov_fast, 40.0..=110.0, "fov fast (°)");
@@ -266,6 +272,9 @@ fn tuning_panel(
                 slider(ui, &mut view.height, 0.5..=5.0, "height (m)");
                 slider(ui, &mut view.swing, 0.5..=20.0, "swing (1/s)");
                 slider(ui, &mut view.drift_look, 0.0..=1.0, "look along drift");
+                slider(ui, &mut view.vertical_follow, 4.0..=40.0, "vertical follow (1/s)");
+                slider(ui, &mut view.shake, 0.0..=2.0, "shake");
+                slider(ui, &mut view.motion_blur, 0.0..=1.5, "motion blur (shutter)");
             });
         });
     });

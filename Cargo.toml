@@ -6,8 +6,11 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Gamepads come through gilrs, which links libudev on Linux (systemd-devel).
+# Audio (rodio, ALSA's headers on Linux: alsa-lib-devel) plays what
+# `sound.rs` synthesises: no decoders, no sound files.
 bevy = { version = "0.20.1", default-features = false, features = [
     "default_app",
+    "bevy_audio",
     "3d_bevy_render",
     "ui_api",
     "ui_bevy_render",

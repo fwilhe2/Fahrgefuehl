@@ -12,6 +12,7 @@
     spring_hz_front: 1.8,
     spring_hz_rear: 2.0,
     damping: 0.45,
+    rebound_damping: 0.9,
     roll_bar_front: 0.5,
     roll_bar_rear: 0.25,
     roll_center: 0.15,

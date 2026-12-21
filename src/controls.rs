@@ -56,6 +56,11 @@ pub struct Player;
 #[derive(Resource, Default)]
 pub struct Autopilot(pub Option<Controls>);
 
+/// The bot drives the player's car round the circuit (`B`, or
+/// `RACING_DRIVE=bot`).
+#[derive(Resource, Default)]
+pub struct Bot(pub bool);
+
 pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
@@ -63,12 +68,13 @@ impl Plugin for ControlsPlugin {
         app.init_resource::<Controls>()
             .init_resource::<InputTuning>()
             .insert_resource(Autopilot(autopilot_from_env()))
+            .insert_resource(Bot(std::env::var("RACING_DRIVE").is_ok_and(|v| v == "bot")))
             .add_systems(PreUpdate, (read_input, hand_over).chain().after(InputSystems));
     }
 }
 
 fn autopilot_from_env() -> Option<Controls> {
-    let text = std::env::var("RACING_DRIVE").ok()?;
+    let text = std::env::var("RACING_DRIVE").ok().filter(|v| v != "bot")?;
     let mut controls = Controls::default();
     for pair in text.split(',') {
         let (key, value) = pair.split_once('=')?;
@@ -96,6 +102,7 @@ fn read_input(
     gamepads: Query<&Gamepad>,
     tuning: Res<InputTuning>,
     autopilot: Res<Autopilot>,
+    mut bot: ResMut<Bot>,
     mut controls: ResMut<Controls>,
     mut keyboard: Local<Controls>,
 ) {
@@ -111,6 +118,9 @@ fn read_input(
     keyboard.brake = approach(keyboard.brake, brake, tuning.key_pedal_rise, tuning.key_pedal_fall, dt);
     let handbrake = keys.pressed(KeyCode::Space) as i32 as f32;
     let mut reset = keys.just_pressed(KeyCode::KeyR);
+    if keys.just_pressed(KeyCode::KeyB) {
+        bot.0 = !bot.0;
+    }
 
     // Gamepad: the first one that is connected.
     let mut pad = Controls::default();

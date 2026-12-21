@@ -1,5 +1,5 @@
-//! The sky: a late afternoon with fair-weather clouds, worked out once at
-//! startup into a cube map. The same sky lights the scene: blurred copies
+//! The sky and its light, in a few moods, worked out into a cube map at
+//! startup and when the mood changes. The same sky lights the scene: blurred copies
 //! of it are the ambient light and the reflections in paint and glass, and
 //! its colour at the horizon is the haze things fade into.
 
@@ -17,19 +17,108 @@ use bevy::{
         view::{ColorGrading, ColorGradingGlobal},
     },
 };
+use serde::{Deserialize, Serialize};
 
 use crate::textures::{fbm, noise};
 
 /// cd/m² for a radiance of 1 here: what the camera's default exposure
 /// shows as 1.
 const UNIT: f32 = 1000.0;
-/// How far one sees before haze takes over, m.
-const VISIBILITY: f32 = 5200.0;
 const SKY_SIZE: usize = 1024;
 
-/// Toward the sun: behind and to the left of the grid, 31° up.
-pub fn sun() -> Vec3 {
-    Vec3::new(-0.62, 0.52, 0.6).normalize()
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Mood {
+    #[default]
+    Afternoon,
+    Sunset,
+    /// Overcast, the road wet.
+    Rain,
+}
+
+impl Mood {
+    pub const ALL: [Mood; 3] = [Mood::Afternoon, Mood::Sunset, Mood::Rain];
+}
+
+/// A mood in numbers; colours are linear.
+#[derive(Clone, Copy)]
+struct Air {
+    /// Toward the sun.
+    sun: Vec3,
+    /// Its light on the ground, lx, and its colour.
+    lux: f32,
+    light: Vec3,
+    zenith: Vec3,
+    middle: Vec3,
+    /// The horizon away from the sun and under it.
+    haze: Vec3,
+    haze_sun: Vec3,
+    /// The glow round the sun, and its disc.
+    glow: Vec3,
+    disc: f32,
+    cloud_lit: Vec3,
+    cloud_dark: Vec3,
+    /// How much of the sky is free of clouds, around a half.
+    clear: f32,
+    /// The ground, as the underside of things sees it.
+    ground: Vec3,
+    visibility: f32,
+}
+
+impl Mood {
+    fn air(self) -> Air {
+        match self {
+            // Behind and to the left of the grid, 31° up.
+            Mood::Afternoon => Air {
+                sun: Vec3::new(-0.62, 0.52, 0.6).normalize(),
+                lux: 11_500.0,
+                light: Vec3::new(1.0, 0.86, 0.68),
+                zenith: Vec3::new(0.085, 0.21, 0.52),
+                middle: Vec3::new(0.22, 0.40, 0.72),
+                haze: Vec3::new(0.50, 0.60, 0.74),
+                haze_sun: Vec3::new(0.86, 0.76, 0.66),
+                glow: Vec3::new(1.0, 0.82, 0.6),
+                disc: 1.0,
+                cloud_lit: Vec3::new(1.55, 1.42, 1.24),
+                cloud_dark: Vec3::new(0.52, 0.58, 0.70),
+                clear: 0.52,
+                ground: Vec3::new(0.17, 0.19, 0.11),
+                visibility: 5200.0,
+            },
+            // Low over the end of the start straight.
+            Mood::Sunset => Air {
+                sun: Vec3::new(0.42, 0.155, -0.90).normalize(),
+                lux: 8_500.0,
+                light: Vec3::new(1.0, 0.56, 0.26),
+                zenith: Vec3::new(0.055, 0.095, 0.26),
+                middle: Vec3::new(0.24, 0.24, 0.40),
+                haze: Vec3::new(0.42, 0.34, 0.42),
+                haze_sun: Vec3::new(1.35, 0.62, 0.26),
+                glow: Vec3::new(1.5, 0.72, 0.26),
+                disc: 1.0,
+                cloud_lit: Vec3::new(1.45, 0.72, 0.42),
+                cloud_dark: Vec3::new(0.26, 0.21, 0.30),
+                clear: 0.50,
+                ground: Vec3::new(0.10, 0.08, 0.06),
+                visibility: 3600.0,
+            },
+            Mood::Rain => Air {
+                sun: Vec3::new(-0.45, 0.80, 0.40).normalize(),
+                lux: 2_300.0,
+                light: Vec3::new(0.90, 0.95, 1.0),
+                zenith: Vec3::new(0.30, 0.34, 0.39),
+                middle: Vec3::new(0.40, 0.44, 0.49),
+                haze: Vec3::new(0.46, 0.50, 0.55),
+                haze_sun: Vec3::new(0.52, 0.55, 0.58),
+                glow: Vec3::new(0.28, 0.28, 0.28),
+                disc: 0.0,
+                cloud_lit: Vec3::new(0.62, 0.65, 0.69),
+                cloud_dark: Vec3::new(0.17, 0.195, 0.23),
+                clear: 0.30,
+                ground: Vec3::new(0.09, 0.10, 0.08),
+                visibility: 1500.0,
+            },
+        }
+    }
 }
 
 pub struct SkyPlugin;
@@ -37,35 +126,49 @@ pub struct SkyPlugin;
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         // Everything ambient comes from the sky.
-        app.insert_resource(GlobalAmbientLight { brightness: 0.0, ..default() })
-            .add_systems(Startup, light)
-            .add_systems(PostStartup, hang);
+        app.insert_resource(GlobalAmbientLight { brightness: 0.0, ..default() }).init_resource::<Mood>().add_systems(Startup, light).add_systems(Update, hang);
     }
 }
 
 fn light(mut commands: Commands) {
     commands.spawn((
-        DirectionalLight { illuminance: 11_500.0, color: Color::linear_rgb(1.0, 0.86, 0.68), shadow_maps_enabled: true, ..default() },
-        Transform::default().looking_to(-sun(), Vec3::Y),
+        DirectionalLight { shadow_maps_enabled: true, ..default() },
         CascadeShadowConfigBuilder { maximum_distance: 190.0, first_cascade_far_bound: 14.0, ..default() }.build(),
     ));
 }
 
-/// Gives the camera the sky, its light, its haze, and a little bloom.
-fn hang(mut commands: Commands, cameras: Query<Entity, With<Camera3d>>, mut images: ResMut<Assets<Image>>) {
-    let (sky, diffuse, specular) = bake();
+/// Gives the camera the sky, its light and its haze, and the sun its place.
+fn hang(
+    mut commands: Commands,
+    mood: Res<Mood>,
+    cameras: Query<Entity, With<Camera3d>>,
+    mut suns: Query<(&mut DirectionalLight, &mut Transform)>,
+    mut images: ResMut<Assets<Image>>,
+    mut done: Local<Option<Mood>>,
+) {
+    if *done == Some(*mood) || cameras.is_empty() {
+        return;
+    }
+    *done = Some(*mood);
+    let air = mood.air();
+    let (sky, diffuse, specular) = bake(&air);
     let (sky, diffuse, specular) = (images.add(sky), images.add(diffuse), images.add(specular));
-    let haze = horizon(Vec3::new(0.0, 0.0, -1.0));
+    let color = |v: Vec3| Color::linear_rgb(v.x, v.y, v.z);
+    for (mut sun, mut transform) in &mut suns {
+        sun.illuminance = air.lux;
+        sun.color = color(air.light);
+        *transform = Transform::default().looking_to(-air.sun, Vec3::Y);
+    }
     for camera in &cameras {
         commands.entity(camera).insert((
             Hdr,
             Skybox { image: Some(sky.clone()), brightness: UNIT, ..default() },
             EnvironmentMapLight { diffuse_map: diffuse.clone(), specular_map: specular.clone(), intensity: UNIT, ..default() },
             DistanceFog {
-                color: Color::linear_rgb(haze.x, haze.y, haze.z),
-                directional_light_color: Color::linear_rgba(1.0, 0.8, 0.55, 0.035),
+                color: color(air.horizon(Vec3::NEG_Z.lerp(-air.sun, 0.7).with_y(0.0).normalize_or(Vec3::NEG_Z))),
+                directional_light_color: color(air.haze_sun).with_alpha(0.035 * air.disc),
                 directional_light_exponent: 10.0,
-                falloff: FogFalloff::from_visibility_squared(VISIBILITY),
+                falloff: FogFalloff::from_visibility_squared(air.visibility),
             },
             // The tonemapper pales bright colours; give some back.
             ColorGrading { global: ColorGradingGlobal { post_saturation: 1.18, ..default() }, ..default() },
@@ -73,10 +176,12 @@ fn hang(mut commands: Commands, cameras: Query<Entity, With<Camera3d>>, mut imag
     }
 }
 
+impl Air {
 /// The haze near the horizon, looking along `dir`.
-fn horizon(dir: Vec3) -> Vec3 {
-    let toward = dir.dot(sun().with_y(0.0).normalize()) * 0.5 + 0.5;
-    Vec3::new(0.50, 0.60, 0.74).lerp(Vec3::new(0.86, 0.76, 0.66), toward * toward)
+fn horizon(&self, dir: Vec3) -> Vec3 {
+    let toward = dir.dot(self.sun.with_y(0.0).normalize()) * 0.5 + 0.5;
+    self.haze.lerp(self.haze_sun, toward.powi(3))
+}
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -85,35 +190,32 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// How much cloud there is over a point of the cloud layer, 0 to 1.
-fn cloud(p: Vec2) -> f32 {
+fn cloud(p: Vec2, clear: f32) -> f32 {
     // Bend the noise with itself, so the clouds billow instead of blotch.
     let bend = Vec2::new(noise(p.x * 0.9 + 7.0, p.y * 0.9, 0, 11), noise(p.x * 0.9, p.y * 0.9 + 3.0, 0, 12)) - 0.5;
     let q = p + bend * 0.7;
-    let cover = 0.52 + 0.16 * (noise(p.x * 0.23, p.y * 0.23, 0, 5) - 0.5);
+    let cover = clear + 0.16 * (noise(p.x * 0.23, p.y * 0.23, 0, 5) - 0.5);
     smoothstep(cover, cover + 0.24, fbm(q.x, q.y, 0, 6, 21))
 }
 
 /// The sky's light from direction `dir`, without the sun's disc.
-fn radiance(dir: Vec3) -> Vec3 {
+fn radiance(air: &Air, dir: Vec3) -> Vec3 {
     let up = dir.y.max(0.0);
-    let toward = dir.dot(sun()).max(0.0);
-    let zenith = Vec3::new(0.085, 0.21, 0.52);
-    let middle = Vec3::new(0.22, 0.40, 0.72);
-    let haze = horizon(Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z));
+    let toward = dir.dot(air.sun).max(0.0);
+    let (zenith, middle) = (air.zenith, air.middle);
+    let haze = air.horizon(Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z));
     let mut color = middle.lerp(zenith, smoothstep(0.1, 0.9, up)).lerp(haze, (-up * 7.5).exp());
-    let warm = Vec3::new(1.0, 0.82, 0.6);
-    color += warm * (0.16 * toward.powi(6) + 0.35 * toward.powi(48) + 1.6 * toward.powi(700));
+    color += air.glow * (0.16 * toward.powi(6) + 0.35 * toward.powi(48) + 1.6 * toward.powi(700));
 
     if up > 0.015 {
         let p = Vec2::new(dir.x, dir.z) / (up + 0.09) * 1.15 + Vec2::new(3.1, 8.4);
-        let density = cloud(p);
+        let density = cloud(p, air.clear);
         if density > 0.0 {
             // Lit from the sun's side: what lies between here and there.
-            let step = Vec2::new(sun().x, sun().z).normalize() * 0.11;
-            let shade = (0.55 * cloud(p + step) + 0.45 * cloud(p + step * 2.4)) * density.sqrt();
-            let lit = Vec3::new(1.55, 1.42, 1.24) * (1.0 + 0.9 * toward.powi(10));
-            let dark = Vec3::new(0.52, 0.58, 0.70);
-            let body = lit.lerp(dark, (shade * 0.95).min(1.0));
+            let step = Vec2::new(air.sun.x, air.sun.z).normalize() * 0.11;
+            let shade = (0.55 * cloud(p + step, air.clear) + 0.45 * cloud(p + step * 2.4, air.clear)) * density.sqrt();
+            let lit = air.cloud_lit * (1.0 + 0.9 * toward.powi(10));
+            let body = lit.lerp(air.cloud_dark, (shade * 0.95).min(1.0));
             // Far clouds sink into the haze.
             let near = smoothstep(0.015, 0.22, up);
             color = color.lerp(body.lerp(haze, 1.0 - near), density * 0.94 * (0.25 + 0.75 * near));
@@ -126,9 +228,8 @@ fn radiance(dir: Vec3) -> Vec3 {
 }
 
 /// What a surface sees: the sky, and below the horizon sunlit ground.
-fn surroundings(dir: Vec3) -> Vec3 {
-    let ground = Vec3::new(0.17, 0.19, 0.11);
-    radiance(dir).lerp(ground, smoothstep(0.01, -0.09, dir.y))
+fn surroundings(air: &Air, dir: Vec3) -> Vec3 {
+    radiance(air, dir).lerp(air.ground, smoothstep(0.01, -0.09, dir.y))
 }
 
 /// The world direction of a cube map's texel, `u` and `v` from −1 to 1.
@@ -200,14 +301,14 @@ fn across(n: Vec3) -> (Vec3, Vec3) {
 
 /// The sky for looking at, and blurred for diffuse and for ever rougher
 /// specular reflections.
-fn bake() -> (Image, Image, Image) {
+fn bake(air: &Air) -> (Image, Image, Image) {
     let sky = faces(SKY_SIZE, |d| {
-        let disc = smoothstep(0.99990, 0.99996, d.dot(sun()));
-        radiance(d) + Vec3::new(60.0, 48.0, 34.0) * disc
+        let disc = smoothstep(0.99990, 0.99996, d.dot(air.sun));
+        radiance(air, d) + air.light * 60.0 * air.disc * disc
     });
 
     const SHARP: usize = 256;
-    let mut pyramid = vec![faces(SHARP, surroundings)];
+    let mut pyramid = vec![faces(SHARP, |d| surroundings(air, d))];
     let mut size = SHARP;
     while size > 4 {
         pyramid.push(halved(pyramid.last().unwrap(), size));

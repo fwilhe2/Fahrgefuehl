@@ -12,6 +12,7 @@ use crate::{
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
     settings::{Graphics, Quality},
+    sky::Mood,
     sound::Muted,
 };
 
@@ -131,6 +132,7 @@ enum Item {
     Rivals,
     Laps,
     Paint,
+    Light,
     Graphics,
     Screen,
     Sound,
@@ -140,7 +142,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
@@ -158,7 +160,7 @@ fn items(game: &Game) -> &'static [Item] {
 }
 
 impl Item {
-    fn label(self, game: &Game, race: &Race, graphics: &Graphics, muted: bool) -> String {
+    fn label(self, game: &Game, race: &Race, graphics: &Graphics, mood: Mood, muted: bool) -> String {
         match self {
             Item::Race => "Race".into(),
             Item::TimeTrial => "Time trial".into(),
@@ -166,6 +168,7 @@ impl Item {
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
+            Item::Light => format!("Light     < {mood:?} >"),
             Item::Graphics => format!("Graphics  < {:?} >", graphics.quality),
             Item::Screen => format!("Screen    < {} >", if graphics.fullscreen { "full" } else { "window" }),
             Item::Sound => format!("Sound     < {} >", if muted { "off" } else { "on" }),
@@ -201,7 +204,7 @@ fn choose(
     mut race: ResMut<Race>,
     mut wanted: ResMut<Wanted>,
     mut muted: ResMut<Muted>,
-    mut graphics: ResMut<Graphics>,
+    (mut graphics, mut mood): (ResMut<Graphics>, ResMut<Mood>),
     mut clock: ResMut<Time<Virtual>>,
     mut exit: MessageWriter<AppExit>,
     (mut commands, player): (Commands, Query<Entity, With<Player>>),
@@ -261,6 +264,10 @@ fn choose(
                 commands.entity(car).insert(livery(game.paint));
             }
         }
+        Item::Light if step != 0 => {
+            let k = Mood::ALL.iter().position(|m| *m == *mood).unwrap_or(0) as i32;
+            *mood = Mood::ALL[(k + step).rem_euclid(3) as usize];
+        }
         Item::Graphics if step != 0 => {
             let k = Quality::ALL.iter().position(|q| *q == graphics.quality).unwrap_or(2) as i32;
             graphics.quality = Quality::ALL[(k + step).rem_euclid(3) as usize];
@@ -293,7 +300,7 @@ fn show(
     game: Res<Game>,
     race: Res<Race>,
     muted: Res<Muted>,
-    graphics: Res<Graphics>,
+    (graphics, mood): (Res<Graphics>, Res<Mood>),
     racers: Query<(&Racer, Has<Player>)>,
     roots: Query<Entity, With<MenuRoot>>,
     mut images: ResMut<Assets<Image>>,
@@ -301,7 +308,7 @@ fn show(
     mut drawn: Local<String>,
 ) {
     let list = items(&game);
-    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, muted.0)).collect();
+    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, *mood, muted.0)).collect();
     let mut standings: Vec<_> = if game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings

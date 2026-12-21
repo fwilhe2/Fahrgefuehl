@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, race::{Race, Skill}, sound::Muted};
+use crate::{game::Game, race::{Race, Skill}, sky::Mood, sound::Muted};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -43,11 +43,12 @@ struct Saved {
     paint: usize,
     skill: usize,
     laps: u32,
+    mood: Mood,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3 }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default() }
     }
 }
 
@@ -59,7 +60,7 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>) {
+fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>) {
     let saved: Saved = std::fs::read_to_string(FILE).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
     // `RACING_QUALITY=low` for this run.
     graphics.quality = match std::env::var("RACING_QUALITY").as_deref() {
@@ -73,14 +74,20 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     game.paint = saved.paint;
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
+    *mood = match std::env::var("RACING_MOOD").as_deref() {
+        Ok("afternoon") => Mood::Afternoon,
+        Ok("sunset") => Mood::Sunset,
+        Ok("rain") => Mood::Rain,
+        _ => saved.mood,
+    };
 }
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
-fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mut last: Local<Option<Saved>>) {
+fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, mut last: Local<Option<Saved>>) {
     let now = Saved {
         quality: graphics.quality,
         fullscreen: graphics.fullscreen,
@@ -88,6 +95,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         paint: game.paint,
         skill: Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1),
         laps: race.laps,
+        mood: *mood,
     };
     if last.is_none() {
         *last = Some(now);

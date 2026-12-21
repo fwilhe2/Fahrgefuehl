@@ -8,6 +8,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use crate::{
     circuit::{Circuit, STEP, Sample, WALL_HEIGHT, WALL_THICK, WIDTH},
     letters,
+    sky::Mood,
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
 };
@@ -16,7 +17,32 @@ pub struct RoadsideVisuals;
 
 impl Plugin for RoadsideVisuals {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (road, walls, beside)).add_systems(Update, float);
+        app.add_systems(Startup, (road, walls, beside)).add_systems(Update, (float, wet));
+    }
+}
+
+/// A surface that shines when wet: how rough it is dry and wet, and its
+/// colour dry.
+#[derive(Component, Clone)]
+pub struct Shines(pub f32, pub f32);
+
+fn wet(mood: Res<Mood>, roads: Query<(&Shines, &MeshMaterial3d<StandardMaterial>)>, mut materials: ResMut<Assets<StandardMaterial>>, mut done: Local<Option<Mood>>) {
+    if *done == Some(*mood) || roads.is_empty() {
+        return;
+    }
+    *done = Some(*mood);
+    let rain = *mood == Mood::Rain;
+    let mut seen = Vec::new();
+    for (Shines(dry, soaked), material) in &roads {
+        if seen.contains(&material.0.id()) {
+            continue;
+        }
+        seen.push(material.0.id());
+        if let Some(mut m) = materials.get_mut(&material.0) {
+            m.perceptual_roughness = if rain { *soaked } else { *dry };
+            m.base_color = if rain { Color::linear_rgb(0.42, 0.43, 0.46) } else { Color::WHITE };
+            m.reflectance = if rain { 0.62 } else { 0.35 };
+        }
     }
 }
 
@@ -145,7 +171,7 @@ fn road(
             .collect();
         let mut shape = Shape::default();
         shape.ribbon(&rows, true);
-        commands.spawn((Name::new("Asphalt"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(surface.clone()), NotShadowCaster));
+        commands.spawn((Name::new("Asphalt"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(surface.clone()), Shines(0.78, 0.16), NotShadowCaster));
     }
 
     // Paint, a little worn: the asphalt's grain shows through.
@@ -207,7 +233,7 @@ fn road(
                 }
             }
         }
-        commands.spawn((Name::new("Paint"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(paint.clone()), NotShadowCaster));
+        commands.spawn((Name::new("Paint"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(paint.clone()), Shines(0.55, 0.2), NotShadowCaster));
     }
 
     // The start: chequers, the grid's boxes, the name; and sector lines.

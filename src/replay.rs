@@ -33,6 +33,12 @@ pub struct Recording {
     /// From this step on: throttle, brake, steer, handbrake, reset (0 or
     /// 1). Only when something changes.
     pub inputs: Vec<(u32, [f32; 5])>,
+    /// From this step on, whether boost is asked for; and the charge at
+    /// the start.
+    #[serde(default)]
+    pub boosts: Vec<(u32, bool)>,
+    #[serde(default)]
+    pub charge: f32,
 }
 
 impl Recording {
@@ -45,7 +51,8 @@ impl Recording {
         let [throttle, brake, steer, handbrake, reset] = self.inputs.get(at.checked_sub(1)?)?.1;
         // A reset happens on its own step only.
         let reset = reset > 0.5 && self.inputs[at - 1].0 == step;
-        Some(CarInput { throttle, brake, steer, handbrake, reset })
+        let boost = self.boosts.partition_point(|(s, _)| *s <= step).checked_sub(1).is_some_and(|k| self.boosts[k].1) as i32 as f32;
+        Some(CarInput { throttle, brake, steer, handbrake, boost, reset })
     }
 
     fn push(&mut self, input: &CarInput) {
@@ -78,6 +85,7 @@ impl Recording {
         lin.0 = Vec3::from_array(self.velocity);
         ang.0 = Vec3::from_array(self.spin);
         *state = CarState::default();
+        state.boost = self.charge;
     }
 }
 
@@ -111,7 +119,7 @@ impl Plugin for ReplayPlugin {
     }
 }
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Player>>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&Position, &Rotation, &LinearVelocity, &AngularVelocity, &CarState), With<Player>>) {
     if keys.just_pressed(KeyCode::F5) {
         if let Some(recording) = tape.recording.take() {
             match recording.save() {
@@ -120,7 +128,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&P
             }
             tape.last = Some(recording);
         } else {
-            let (pos, rot, lin, ang) = *car;
+            let (pos, rot, lin, ang, state) = *car;
             tape.playing = None;
             tape.recording = Some(Recording {
                 hz: PHYSICS_HZ,
@@ -128,6 +136,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&P
                 rotation: rot.0.to_array(),
                 velocity: lin.0.to_array(),
                 spin: ang.0.to_array(),
+                charge: state.boost,
                 ..default()
             });
         }

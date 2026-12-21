@@ -104,8 +104,8 @@ impl Circuit {
         let length = samples.len() as f32 * STEP;
         let at = |s: f32| ((s.rem_euclid(length)) / STEP) as usize % samples.len();
         let lines = [at(START_AT), at(START_AT + length / 3.0), at(START_AT + 2.0 * length / 3.0)];
-        let plan = speed_plan(&samples);
         let ideal = racing_line(&samples);
+        let plan = speed_plan(&samples, &ideal);
         Self { samples, length, lines, plan, ideal }
     }
 
@@ -133,14 +133,19 @@ impl Circuit {
         Transform::from_translation(sample.pos + Vec3::Y * 0.7).looking_to(sample.forward, Vec3::Y)
     }
 
+    /// The sample this far past the start line, m.
+    pub fn at_line(&self, metres: f32) -> Sample {
+        self.samples[self.wrap(self.lines[0] as isize + (metres / STEP).round() as isize)]
+    }
+
     /// A car's pose on the road this far past the start line, m.
     pub fn along(&self, metres: f32) -> Transform {
-        let sample = self.samples[self.wrap(self.lines[0] as isize + (metres / STEP).round() as isize)];
+        let sample = self.at_line(metres);
         Transform::from_translation(sample.pos + Vec3::Y * 0.62).looking_to(sample.forward, Vec3::Y)
     }
 
     /// Distance from the start line, along the loop, m.
-    fn from_line(&self, i: usize) -> f32 {
+    pub fn from_line(&self, i: usize) -> f32 {
         self.wrap(i as isize - self.lines[0] as isize) as f32 * STEP
     }
 }
@@ -195,16 +200,24 @@ fn walk(layout: &[Segment]) -> (Vec2, Vec<Sample>) {
     (p, samples)
 }
 
-/// The fastest the bot can take each sample: what the corner allows, and
-/// braking for the corners after it.
-fn speed_plan(samples: &[Sample]) -> Vec<f32> {
-    const LATERAL: f32 = 12.0;
-    const BRAKING: f32 = 11.0;
+/// The fastest the racing line can be driven at each sample: what its
+/// bend allows, and braking for the bends after it.
+fn speed_plan(samples: &[Sample], ideal: &[f32]) -> Vec<f32> {
+    const LATERAL: f32 = 14.0;
+    const BRAKING: f32 = 11.5;
     let n = samples.len();
-    // Curvature smoothed over ±3 samples, so a short arc isn't missed.
+    let at = |i: usize| (samples[i % n].pos + samples[i % n].right * ideal[i % n]).xz();
+    // The line's bend, over 12 m either way.
+    let bend: Vec<f32> = (0..n)
+        .map(|i| {
+            let (a, b, c) = (at(i + n - 6), at(i), at(i + 6));
+            let (u, v, w) = (b - a, c - b, c - a);
+            2.0 * u.perp_dot(v).abs() / (u.length() * v.length() * w.length()).max(1e-3)
+        })
+        .collect();
     let mut plan: Vec<f32> = (0..n)
         .map(|i| {
-            let k = (0..7).map(|d| samples[(i + n + d - 3) % n].curvature.abs()).fold(0.0, f32::max);
+            let k = (0..5).map(|d| bend[(i + n + d - 2) % n]).fold(0.0, f32::max);
             let bank = samples[i].lean.abs().sin() * 9.81 * 1.5;
             ((LATERAL + bank) / k.max(1e-4)).sqrt().min(90.0)
         })
@@ -430,36 +443,61 @@ pub fn bot_drives(
     }
     for (spec, state, pos, rot, timer, mut input) in &mut cars {
         let reset = input.reset;
-        *input = pilot(&circuit, spec, state, pos.0, rot.0, timer.at);
+        *input = pilot(&circuit, spec, state, pos.0, rot.0, timer.at, Aim::default());
         input.reset = reset;
     }
 }
 
-/// Drives the circuit: steers at a point ahead on the centreline, and
-/// holds the planned speed. For the bench, and to watch.
-pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot: Quat, at: Option<usize>) -> CarInput {
+/// How a driver takes the circuit.
+#[derive(Clone, Copy, Debug)]
+pub struct Aim {
+    /// Metres right of the racing line.
+    pub offset: f32,
+    /// Share of the planned speed.
+    pub pace: f32,
+    /// Never faster than this, m/s.
+    pub limit: f32,
+}
+
+impl Default for Aim {
+    fn default() -> Self {
+        Self { offset: 0.0, pace: 1.0, limit: f32::MAX }
+    }
+}
+
+/// Room for a car's middle either side of the road's, m.
+const LANE: f32 = WIDTH / 2.0 - 1.5;
+
+/// Drives the circuit: steers at a point ahead on the racing line, and
+/// holds the planned speed. For the rivals, the bench, and to watch.
+pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot: Quat, at: Option<usize>, aim: Aim) -> CarInput {
     let (i, _) = circuit.nearest(pos, at);
     let speed = state.speed.max(0.0);
-    let ahead = circuit.wrap(i as isize + ((6.0 + 0.45 * speed) / STEP) as isize);
-    let target = circuit.samples[ahead].pos;
+    let line = |i: usize| (circuit.ideal[i] + aim.offset).clamp(-LANE, LANE);
+    let ahead = circuit.wrap(i as isize + ((5.0 + 0.36 * speed) / STEP) as isize);
+    let target = circuit.samples[ahead].across(line(ahead), 0.0);
     let local = rot.inverse() * (target - pos);
     // Pure pursuit: the wheel angle for the arc through the target point.
     let reach = local.with_y(0.0).length().max(1.0);
     let alpha = local.x.atan2(-local.z);
     let mut wheel = (2.0 * spec.wheelbase * alpha.sin() / reach).atan();
     // That ignores the tyres' slip, so the car runs wide at speed: steer
-    // back toward the centreline as well.
+    // back toward the line as well.
     let sample = &circuit.samples[i];
-    let off = (pos - sample.pos).dot(sample.right);
-    wheel += (-1.2 * off / (speed + 5.0)).atan();
+    let off = (pos - sample.pos).dot(sample.right) - line(i);
+    wheel += (-1.0 * off / (speed + 5.0)).atan();
     // The stick asks for a yaw rate: the arc's, as a share of the most.
     let yaw = speed * wheel.tan() / spec.wheelbase;
     let steer = (yaw / spec.max_yaw(speed).max(0.01)).clamp(-1.0, 1.0);
     // Speed: what the plan wants a little ahead, the car's reaction time.
-    let soon = circuit.wrap(i as isize + ((0.4 * speed) / STEP) as isize + 1);
-    let error = circuit.plan[soon] - speed;
+    let soon = circuit.wrap(i as isize + ((0.35 * speed) / STEP) as isize + 1);
+    // Off the line the bends are tighter.
+    let wide = 1.0 - 0.02 * aim.offset.abs().min(4.0);
+    let error = (circuit.plan[soon] * aim.pace * wide).min(aim.limit) - speed;
+    // A slower driver is slower on the straights too.
+    let most = (1.0 - 2.2 * (1.0 - aim.pace)).clamp(0.4, 1.0);
     CarInput {
-        throttle: (error * 0.5 + 0.3).clamp(0.0, 1.0),
+        throttle: (error * 0.5 + 0.3).clamp(0.0, most),
         brake: (-error * 0.4 - 0.1).clamp(0.0, 1.0),
         steer,
         ..default()

@@ -8,6 +8,7 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 
 use crate::{
     SimPlugin,
+    race,
     replay::Recording,
     circuit::{self, Circuit, LapTimer},
     car::{self, CarInput, CarSpec, CarState, PHYSICS_HZ, car_bundle, gear_top_speed},
@@ -550,7 +551,7 @@ pub fn laps(spec: &CarSpec) {
         let timer = world.get::<LapTimer>(sim.car).unwrap();
         let pos = world.get::<Position>(sim.car).unwrap().0;
         let rot = world.get::<Rotation>(sim.car).unwrap().0;
-        let mut input = circuit::pilot(circuit, spec, state, pos, rot, timer.at);
+        let mut input = circuit::pilot(circuit, spec, state, pos, rot, timer.at, circuit::Aim::default());
         if trace && (sim.t * 4.0).fract() < DT * 4.0 {
             let i = timer.at.unwrap_or(0);
             let off = (pos - circuit.samples[i].pos).dot(circuit.samples[i].right);
@@ -684,5 +685,57 @@ pub fn steering(spec: &CarSpec) {
                 speed_kmh, stick, yaw, lat, speed / yaw.to_radians().max(1e-3), fmt(reach(0.63)), fmt(reach(0.9)),
                 (peak / yaw - 1.0) * 100.0, body, fmt(straight));
         }
+    }
+}
+
+/// A race headless: the player's car driven by the bot at a rival's pace
+/// from the back of the grid. Who wins, who touches what, and what six
+/// cars cost.
+pub fn race(spec: &CarSpec) {
+    println!("\nrace: five rivals and the bot, three laps");
+    for skill in race::Skill::ALL {
+        let mut sim = Sim::on_circuit(spec);
+        sim.app.world_mut().entity_mut(sim.car).insert(crate::controls::Player);
+        sim.app.world_mut().resource_mut::<race::Race>().skill = skill;
+        race::start(sim.app.world_mut());
+        let mut last: Vec<(Entity, bool, usize)> = Vec::new();
+        let (mut touches, mut walls, mut passes, mut resets) = (0, 0, 0, 0);
+        let clock = std::time::Instant::now();
+        let trace = tracing("race");
+        while sim.t < 400.0 {
+            let world = sim.app.world();
+            let circuit = world.resource::<Circuit>();
+            let state = world.get::<CarState>(sim.car).unwrap();
+            let input = circuit::pilot(circuit, spec, state, world.get::<Position>(sim.car).unwrap().0, world.get::<Rotation>(sim.car).unwrap().0,
+                world.get::<LapTimer>(sim.car).unwrap().at, circuit::Aim { pace: 0.96, ..default() });
+            sim.step(input);
+            let world = sim.app.world_mut();
+            let mut cars = world.query::<(Entity, &CarState, &Position, &race::Racer, &CarInput)>();
+            let now: Vec<_> = cars.iter(world).map(|(e, s, p, r, i)| (e, s.on_wall, r.place, p.0, r.name, i.reset, s.speed)).collect();
+            resets += now.iter().filter(|c| c.5).count();
+            for (k, a) in now.iter().enumerate() {
+                if let Some(before) = last.iter().find(|l| l.0 == a.0) {
+                    if a.1 && !before.1 {
+                        walls += 1;
+                        if trace {
+                            println!("    t {:5.1}  {} on the wall at {:.0},{:.0}, {:.0} km/h", sim.t, a.4, a.3.x, a.3.z, kmh(a.6));
+                        }
+                    }
+                    passes += (a.2 < before.2) as i32;
+                }
+                touches += now[k + 1..].iter().filter(|b| b.3.distance(a.3) < 1.9).count();
+            }
+            last = now.iter().map(|c| (c.0, c.1, c.2)).collect();
+            if now.is_empty() || world.query::<&race::Racer>().iter(world).all(|r| r.finish.is_some()) {
+                break;
+            }
+        }
+        let cost = clock.elapsed().as_secs_f32() * 1000.0 / (sim.t / DT);
+        let world = sim.app.world_mut();
+        let mut order: Vec<_> = world.query::<&race::Racer>().iter(world).cloned().collect();
+        order.sort_by_key(|r| r.place);
+        let line: Vec<String> = order.iter().map(|r| format!("{} {}", r.name, r.finish.map_or("-".into(), circuit::clock))).collect();
+        println!("  {skill:?}: {}", line.join("   "));
+        println!("    places gained {passes}, wall touches {walls}, resets {resets}, steps two cars overlapped {touches}, {cost:.2} ms a step");
     }
 }

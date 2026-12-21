@@ -36,6 +36,13 @@ const BUMP_STOP_PART: f32 = 0.3;
 /// stop any slide dead, where a real tyre's force needs half a metre of
 /// rolling to build up.
 const GRIP_LOAD_MAX: f32 = 3.0;
+/// How much of the drag a full slipstream takes away.
+const DRAFT_HELPS: f32 = 0.45;
+/// Boost earned per second: just driving, in a full slide, in a full
+/// slipstream.
+const BOOST_REST: f32 = 0.012;
+const BOOST_SLIDE: f32 = 0.22;
+const BOOST_DRAFT: f32 = 0.09;
 /// Yaw assists' gain at strength 1, 1/s: how fast a yaw rate off what the
 /// stick asks for is pulled back.
 const YAW_GAIN: f32 = 15.0;
@@ -198,6 +205,9 @@ pub struct CarSpec {
     /// At full stick the front wheels turn this many peak slip angles past
     /// the turn's geometric angle: the slip the tyres need to push.
     pub steer_to_grip: f32,
+    /// Boost: extra push, m/s², and how long a full charge lasts, s.
+    pub boost_push: f32,
+    pub boost_time: f32,
 }
 
 impl Default for CarSpec {
@@ -271,6 +281,8 @@ impl Default for CarSpec {
             drift_entry_deg: 10.0,
             drift_keep_speed: 0.6,
             steer_to_grip: 0.6,
+            boost_push: 6.0,
+            boost_time: 4.0,
         }
     }
 }
@@ -372,6 +384,8 @@ pub struct CarInput {
     pub brake: f32,
     pub steer: f32,
     pub handbrake: f32,
+    /// Spend boost: above a half is on.
+    pub boost: f32,
     /// Put the car back on its wheels; cleared once done.
     pub reset: bool,
 }
@@ -447,6 +461,11 @@ pub struct CarState {
     bumped: bool,
     pub wall_hits: u32,
     pub wall_hit: f32,
+    /// Boost in store, 0 to 1; whether it is burning; and how much of
+    /// another car's slipstream this one is in, 0 to 1 (set by `race`).
+    pub boost: f32,
+    pub boosting: bool,
+    pub draft: f32,
 }
 
 impl Default for CarState {
@@ -476,6 +495,9 @@ impl Default for CarState {
             bumped: false,
             wall_hits: 0,
             wall_hit: 0.0,
+            boost: 0.3,
+            boosting: false,
+            draft: 0.0,
         }
     }
 }
@@ -540,7 +562,7 @@ pub fn reset_cars(
         pos.0.y += 1.5;
         lin.0 = Vec3::ZERO;
         ang.0 = Vec3::ZERO;
-        *state = CarState::default();
+        *state = CarState { boost: state.boost, ..default() };
     }
 }
 
@@ -771,7 +793,18 @@ pub fn drive(
 
         // Aero and extra gravity.
         let speed2 = v_forward * v_forward;
-        forces.apply_force(-velocity * velocity.length() * spec.drag);
+        forces.apply_force(-velocity * velocity.length() * spec.drag * (1.0 - DRAFT_HELPS * state.draft));
+
+        // Boost: earned by sliding and by following closely, spent as push.
+        let on_road = state.wheels.iter().filter(|w| w.grounded).count() >= 2;
+        state.boosting = input.boost > 0.5 && state.boost > 0.0 && v_forward > 2.0 && on_road;
+        if state.boosting {
+            state.boost = (state.boost - dt / spec.boost_time.max(0.1)).max(0.0);
+            forces.apply_force(forward * spec.boost_push * spec.mass);
+        } else if on_road && v_forward > 8.0 && !state.on_wall {
+            let slide = ((state.body_slip.abs().to_degrees() - 8.0) / 16.0).clamp(0.0, 1.0);
+            state.boost = (state.boost + (BOOST_REST + BOOST_SLIDE * slide + BOOST_DRAFT * state.draft) * dt).min(1.0);
+        }
         let front_axle = pos + rot * Vec3::new(0.0, 0.0, spec.mount(0).z);
         let rear_axle = pos + rot * Vec3::new(0.0, 0.0, spec.mount(2).z);
         let down = -up * spec.downforce * speed2;

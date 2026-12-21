@@ -11,6 +11,7 @@ mod controls;
 mod hud;
 mod juice;
 mod letters;
+mod race;
 mod replay;
 mod roadside;
 mod scenery;
@@ -46,7 +47,7 @@ impl Plugin for SimPlugin {
         app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
-            .add_plugins((CarPlugin, CircuitPlugin));
+            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin));
     }
 }
 
@@ -93,6 +94,10 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("bench-steer") {
         bench::steering(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench-race") {
+        bench::race(&starting_spec(args.get(1).map(String::as_str)));
         return;
     }
     if args.first().map(String::as_str) == Some("bench-wall") {

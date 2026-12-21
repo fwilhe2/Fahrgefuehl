@@ -13,9 +13,10 @@ use bevy::{
 };
 
 use crate::{
+    bodywork::BodyLook,
     car::{CarSpec, CarState},
     controls::{Controls, Player},
-    view::{BodyLook, Shake},
+    view::Shake,
 };
 
 pub struct JuicePlugin;

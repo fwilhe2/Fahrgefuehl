@@ -4,6 +4,7 @@
 //! scripted manoeuvres without a window and prints what the car did.
 
 mod bench;
+mod bodywork;
 mod car;
 mod circuit;
 mod controls;
@@ -133,6 +134,7 @@ fn main() {
         SimPlugin,
         ControlsPlugin,
         view::ViewPlugin,
+        bodywork::BodyworkPlugin,
         sky::SkyPlugin,
         scenery::SceneryPlugin,
         track::TrackVisuals,

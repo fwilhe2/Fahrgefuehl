@@ -1,7 +1,4 @@
-//! What the player sees: the car's body and wheels, the chase camera, the
-//! light, and debug gizmos.
-
-use std::f32::consts::FRAC_PI_2;
+//! Where the player sees from: the chase camera; and debug gizmos.
 
 use avian3d::prelude::LinearVelocity;
 use bevy::{
@@ -12,7 +9,7 @@ use bevy::{
 };
 
 use crate::{
-    car::{CHASSIS, CarSpec, CarState},
+    car::{CarSpec, CarState},
     controls::Player,
 };
 
@@ -23,8 +20,8 @@ impl Plugin for ViewPlugin {
         app.init_resource::<ViewSettings>()
             .init_resource::<Shake>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (dress_cars, toggles, gizmos))
-            .add_systems(PostUpdate, (place_wheels, chase).before(TransformSystems::Propagate));
+            .add_systems(Update, (toggles, gizmos))
+            .add_systems(PostUpdate, chase.before(TransformSystems::Propagate));
     }
 }
 
@@ -85,13 +82,6 @@ pub struct Chase {
     ready: bool,
 }
 
-#[derive(Component)]
-struct WheelLook(usize);
-
-/// The car's body, without the wheels.
-#[derive(Component)]
-pub struct BodyLook;
-
 /// Camera shake: 0 to 1, squared into an offset. Knocks add to it, it
 /// fades by itself.
 #[derive(Resource, Default)]
@@ -110,79 +100,6 @@ fn setup(mut commands: Commands) {
         Transform::from_xyz(0.0, 3.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
         Chase::default(),
     ));
-}
-
-fn dress_cars(
-    mut commands: Commands,
-    cars: Query<(Entity, &CarSpec), Added<CarState>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    for (entity, spec) in &cars {
-        let paint = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.78, 0.06, 0.05),
-            perceptual_roughness: 0.25,
-            metallic: 0.3,
-            ..default()
-        });
-        let glass = materials.add(StandardMaterial { base_color: Color::srgb(0.05, 0.06, 0.08), perceptual_roughness: 0.1, ..default() });
-        let light = materials.add(StandardMaterial { base_color: Color::WHITE, emissive: LinearRgba::rgb(4.0, 4.0, 3.5), ..default() });
-        let tail = materials.add(StandardMaterial { base_color: Color::srgb(0.5, 0.0, 0.0), emissive: LinearRgba::rgb(2.0, 0.0, 0.0), ..default() });
-        let tyre = materials.add(StandardMaterial { base_color: Color::srgb(0.04, 0.04, 0.04), perceptual_roughness: 0.9, ..default() });
-        let rim = materials.add(StandardMaterial { base_color: Color::srgb(0.7, 0.7, 0.72), metallic: 0.8, perceptual_roughness: 0.3, ..default() });
-
-        let half = CHASSIS / 2.0;
-        commands.entity(entity).insert(Visibility::default()).with_children(|car| {
-            // The body leans on a pivot of its own, a little more than the
-            // physics does (see `juice`); the wheels don't.
-            car.spawn((BodyLook, Transform::default(), Visibility::default())).with_children(|body| {
-                // Slimmer and higher than the collider, so the wheels show.
-                body.spawn((Mesh3d(meshes.add(Cuboid::new(spec.track_width - 0.06, 0.44, CHASSIS.z))), MeshMaterial3d(paint.clone()), Transform::from_xyz(0.0, 0.06, 0.0)));
-                body.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(1.6, 0.45, 2.1))),
-                    MeshMaterial3d(glass),
-                    Transform::from_xyz(0.0, half.y + 0.2, 0.35),
-                ));
-                body.spawn((
-                    Mesh3d(meshes.add(Cuboid::new(1.5, 0.06, 1.7))),
-                    MeshMaterial3d(paint),
-                    Transform::from_xyz(0.0, half.y + 0.44, 0.45),
-                ));
-                for x in [-0.65, 0.65] {
-                    body.spawn((Mesh3d(meshes.add(Cuboid::new(0.35, 0.12, 0.05))), MeshMaterial3d(light.clone()), Transform::from_xyz(x, 0.1, -half.z)));
-                    body.spawn((Mesh3d(meshes.add(Cuboid::new(0.4, 0.1, 0.05))), MeshMaterial3d(tail.clone()), Transform::from_xyz(x, 0.12, half.z)));
-                }
-            });
-            let radius = spec.wheel_radius;
-            for i in 0..4 {
-                car.spawn((WheelLook(i), Transform::from_translation(spec.mount(i)), Visibility::default()))
-                    .with_children(|wheel| {
-                        wheel.spawn((
-                            Mesh3d(meshes.add(Cylinder::new(radius, 0.26))),
-                            MeshMaterial3d(tyre.clone()),
-                            Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2)),
-                        ));
-                        // A spoke, so the wheel is seen to turn.
-                        wheel.spawn((
-                            Mesh3d(meshes.add(Cuboid::new(0.27, radius * 1.4, 0.09))),
-                            MeshMaterial3d(rim.clone()),
-                            Transform::default(),
-                        ));
-                    });
-            }
-        });
-    }
-}
-
-fn place_wheels(cars: Query<(&CarSpec, &CarState, &Children)>, mut wheels: Query<(&WheelLook, &mut Transform)>) {
-    for (spec, state, children) in &cars {
-        for child in children.iter() {
-            let Ok((look, mut transform)) = wheels.get_mut(child) else { continue };
-            let wheel = &state.wheels[look.0];
-            transform.translation = spec.mount(look.0) + Vec3::Y * wheel.compression;
-            transform.rotation = Quat::from_rotation_y(-wheel.steer) * Quat::from_rotation_x(-wheel.spin);
-        }
-    }
 }
 
 fn toggles(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<ViewSettings>) {

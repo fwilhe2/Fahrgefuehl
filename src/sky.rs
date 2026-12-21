@@ -13,7 +13,10 @@ use bevy::{
     pbr::{DistanceFog, FogFalloff},
     post_process::bloom::Bloom,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+    render::{
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+        view::{ColorGrading, ColorGradingGlobal},
+    },
 };
 
 use crate::textures::{fbm, noise};
@@ -66,6 +69,8 @@ fn hang(mut commands: Commands, cameras: Query<Entity, With<Camera3d>>, mut imag
                 falloff: FogFalloff::from_visibility_squared(VISIBILITY),
             },
             Bloom { intensity: 0.09, ..Bloom::NATURAL },
+            // The tonemapper pales bright colours; give some back.
+            ColorGrading { global: ColorGradingGlobal { post_saturation: 1.18, ..default() }, ..default() },
         ));
     }
 }

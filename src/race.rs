@@ -143,7 +143,7 @@ pub fn start(world: &mut World) {
             LapTimer::default(),
             racers[slot].clone(),
             Rival { talent, want: 0.0, offset: 0.0, stuck: 0.0 },
-            Livery { paint: color(paint), stripes: stripes.map(color) },
+            Livery { paint: color(paint), stripes: stripes.map(color), ghost: false },
         ));
     }
     let last = RIVALS.len();

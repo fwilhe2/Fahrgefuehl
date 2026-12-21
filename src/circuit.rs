@@ -133,6 +133,11 @@ impl Circuit {
         Transform::from_translation(sample.pos + Vec3::Y * 0.7).looking_to(sample.forward, Vec3::Y)
     }
 
+    /// The corners of the circuit, x and z.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        self.samples.iter().fold((Vec2::MAX, Vec2::MIN), |(low, high), s| (low.min(s.pos.xz()), high.max(s.pos.xz())))
+    }
+
     /// The sample this far past the start line, m.
     pub fn at_line(&self, metres: f32) -> Sample {
         self.samples[self.wrap(self.lines[0] as isize + (metres / STEP).round() as isize)]

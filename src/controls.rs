@@ -17,6 +17,7 @@ pub struct Controls {
     /// −1 left … +1 right.
     pub steer: f32,
     pub handbrake: f32,
+    pub boost: f32,
     pub reset: bool,
     pub gamepad: bool,
 }
@@ -69,7 +70,7 @@ impl Plugin for ControlsPlugin {
             .init_resource::<InputTuning>()
             .insert_resource(Autopilot(autopilot_from_env()))
             .insert_resource(Bot(std::env::var("RACING_DRIVE").is_ok_and(|v| v == "bot")))
-            .add_systems(PreUpdate, (read_input, hand_over).chain().after(InputSystems));
+            .add_systems(PreUpdate, (read_input, crate::game::hands_off, hand_over).chain().after(InputSystems));
     }
 }
 
@@ -84,6 +85,7 @@ fn autopilot_from_env() -> Option<Controls> {
             "brake" => controls.brake = value,
             "steer" => controls.steer = value,
             "handbrake" => controls.handbrake = value,
+            "boost" => controls.boost = value,
             _ => {}
         }
     }
@@ -135,6 +137,7 @@ fn read_input(
         pad.brake = dead(gamepad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0));
         let hand = gamepad.pressed(GamepadButton::South) || gamepad.pressed(GamepadButton::RightTrigger);
         pad.handbrake = hand as i32 as f32;
+        pad.boost = (gamepad.pressed(GamepadButton::East) || gamepad.pressed(GamepadButton::LeftTrigger)) as i32 as f32;
         reset |= gamepad.just_pressed(GamepadButton::North) || gamepad.just_pressed(GamepadButton::Select);
         pad.gamepad = pad.steer != 0.0 || pad.throttle > 0.0 || pad.brake > 0.0 || hand;
     }
@@ -145,6 +148,7 @@ fn read_input(
         brake: (keyboard.brake + pad.brake).min(1.0),
         steer: (keyboard.steer + pad.steer).clamp(-1.0, 1.0),
         handbrake: handbrake.max(pad.handbrake),
+        boost: held(KeyCode::ShiftLeft, KeyCode::ShiftRight).max(pad.boost),
         reset: controls.reset || reset,
         gamepad: if pad.gamepad { true } else if keyboard_used { false } else { controls.gamepad },
     };
@@ -159,6 +163,7 @@ fn hand_over(mut controls: ResMut<Controls>, mut cars: Query<&mut CarInput, With
         input.brake = controls.brake;
         input.steer = controls.steer;
         input.handbrake = controls.handbrake;
+        input.boost = controls.boost;
         input.reset |= controls.reset;
     }
     controls.reset = false;

@@ -37,11 +37,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 impl Flats {
     fn new(circuit: &Circuit) -> Self {
-        let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
-        for s in &circuit.samples {
-            low = low.min(s.pos.xz());
-            high = high.max(s.pos.xz());
-        }
+        let (low, high) = circuit.bounds();
         Self([APRON, (low - 40.0, high + 40.0)])
     }
 

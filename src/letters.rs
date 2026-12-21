@@ -82,3 +82,28 @@ impl Shape {
         }
     }
 }
+
+/// `text` as white dots on nothing, like a scoreboard: for the HUD to tint
+/// and scale.
+pub fn image(text: &str) -> Image {
+    const DOT: usize = 8;
+    let count = text.chars().count().max(1);
+    let (w, h) = ((6 * count - 1) * DOT, 7 * DOT);
+    let glyphs: Vec<[u8; 7]> = text.chars().map(glyph).collect();
+    let mut data = vec![255u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (col, row) = (x / DOT, y / DOT);
+            let lit = col % 6 < 5 && glyphs[col / 6][row] >> (4 - col % 6) & 1 == 1;
+            let gap = x % DOT == DOT - 1 || y % DOT == DOT - 1;
+            data[(y * w + x) * 4 + 3] = if !lit { 0 } else if gap { 110 } else { 255 };
+        }
+    }
+    Image::new(
+        bevy::render::render_resource::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        data,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}

@@ -1,0 +1,439 @@
+//! What is being played: the menu, a race, a time trial or driving about;
+//! the pause; and the words that come up in the middle of the screen.
+
+use bevy::prelude::*;
+
+use crate::{
+    bodywork::Livery,
+    circuit::{Circuit, clock},
+    controls::{Bot, Controls, Player},
+    hud::{UI_DIM, UI_PANEL, UI_RED},
+    letters,
+    race::{self, Phase, Race, Racer, Skill},
+    score::{self, Drifts},
+    sound::Muted,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    Menu,
+    Race,
+    TimeTrial,
+    #[default]
+    Free,
+}
+
+#[derive(Resource)]
+pub struct Game {
+    pub mode: Mode,
+    pub paused: bool,
+    pub paint: usize,
+    /// The race's result is up.
+    pub results: bool,
+}
+
+/// A few words for a moment, in the middle.
+#[derive(Resource, Default)]
+pub struct Banner {
+    pub text: String,
+    pub color: Color,
+    pub left: f32,
+}
+
+impl Banner {
+    pub fn say(&mut self, text: impl Into<String>, color: Color, seconds: f32) {
+        (self.text, self.color, self.left) = (text.into(), color, seconds);
+    }
+}
+
+pub const PAINTS: [(&str, [f32; 3], Option<[f32; 3]>); 7] = [
+    ("Signal red", [0.60, 0.012, 0.018], None),
+    ("Night blue", [0.015, 0.06, 0.22], Some([0.9, 0.9, 0.88])),
+    ("Papaya", [0.95, 0.30, 0.01], None),
+    ("Silver", [0.62, 0.64, 0.66], None),
+    ("Moss", [0.06, 0.20, 0.10], Some([0.93, 0.70, 0.10])),
+    ("White", [0.88, 0.88, 0.86], Some([0.62, 0.02, 0.02])),
+    ("Anthracite", [0.05, 0.055, 0.065], Some([0.95, 0.32, 0.02])),
+];
+
+fn livery(paint: usize) -> Livery {
+    let (_, [r, g, b], stripes) = PAINTS[paint % PAINTS.len()];
+    Livery { paint: Color::srgb(r, g, b), stripes: stripes.map(|[r, g, b]| Color::srgb(r, g, b)), ghost: false }
+}
+
+pub struct GamePlugin;
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        let set = |name: &str| std::env::var_os(name).is_some();
+        // Scripted runs go straight to driving; `RACING_MODE` says what.
+        let scripted = ["RACING_DRIVE", "RACING_REPLAY", "RACING_SCREENSHOT", "RACING_TOUR", "RACING_START"].into_iter().any(set);
+        let first = match std::env::var("RACING_MODE").as_deref() {
+            Ok("menu") => Mode::Menu,
+            Ok("race") => Mode::Race,
+            Ok("trial") => Mode::TimeTrial,
+            Ok("free") => Mode::Free,
+            _ if scripted => Mode::Free,
+            _ => Mode::Menu,
+        };
+        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, results: false })
+            .insert_resource(Wanted(Some(first)))
+            .init_resource::<Banner>()
+            .init_resource::<Menu>()
+            .add_systems(Update, (choose, enter, show, race_news, banner).chain());
+    }
+}
+
+/// A mode to go to, next frame.
+#[derive(Resource)]
+pub struct Wanted(pub Option<Mode>);
+
+fn enter(world: &mut World) {
+    let Some(mode) = world.resource_mut::<Wanted>().0.take() else { return };
+    let Ok(player) = world.query_filtered::<Entity, With<Player>>().single(world) else {
+        world.resource_mut::<Wanted>().0 = Some(mode);
+        return;
+    };
+    let scripted = std::env::var_os("RACING_START").is_some() || std::env::var_os("RACING_REPLAY").is_some();
+    let first = !world.entity(player).contains::<Livery>();
+    let paint = world.resource::<Game>().paint;
+    if first {
+        world.entity_mut(player).insert(livery(paint));
+    }
+    race::stop(world);
+    let pose = {
+        let circuit = world.resource::<Circuit>();
+        if mode == Mode::Menu { circuit.along(-13.0) } else { circuit.grid() }
+    };
+    if !(first && scripted) {
+        race::place(world, player, pose);
+    }
+    match mode {
+        Mode::Race => race::start(world),
+        Mode::Menu => world.resource_mut::<Bot>().0 = false,
+        _ => {}
+    }
+    *world.resource_mut::<Drifts>() = Drifts::default();
+    let mut game = world.resource_mut::<Game>();
+    game.mode = mode;
+    game.paused = false;
+    game.results = false;
+    world.resource_mut::<Menu>().at = 0;
+    world.resource_mut::<Time<Virtual>>().unpause();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    Race,
+    TimeTrial,
+    Free,
+    Rivals,
+    Laps,
+    Paint,
+    Sound,
+    Quit,
+    Resume,
+    Restart,
+    ToMenu,
+}
+
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Sound, Item::Quit];
+const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Sound, Item::ToMenu];
+const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
+
+/// The menu that is up, if any.
+fn items(game: &Game) -> &'static [Item] {
+    if game.mode == Mode::Menu {
+        MAIN
+    } else if game.results {
+        RESULTS
+    } else if game.paused {
+        PAUSE
+    } else {
+        &[]
+    }
+}
+
+impl Item {
+    fn label(self, game: &Game, race: &Race, muted: bool) -> String {
+        match self {
+            Item::Race => "Race".into(),
+            Item::TimeTrial => "Time trial".into(),
+            Item::Free => "Free drive".into(),
+            Item::Rivals => format!("Rivals    < {:?} >", race.skill),
+            Item::Laps => format!("Laps      < {} >", race.laps),
+            Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
+            Item::Sound => format!("Sound     < {} >", if muted { "off" } else { "on" }),
+            Item::Quit => "Quit".into(),
+            Item::Resume => "Resume".into(),
+            Item::Restart => "Restart".into(),
+            Item::ToMenu => "Main menu".into(),
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct Menu {
+    at: usize,
+}
+
+#[derive(Component)]
+struct MenuRoot;
+
+#[derive(Component)]
+struct Row(usize);
+
+/// Moves through the menu and does what is picked.
+fn choose(
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    rows: Query<(&Row, &ComputedNode, &UiGlobalTransform)>,
+    window: Single<&Window>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut pointer: Local<Option<Vec2>>,
+    mut menu: ResMut<Menu>,
+    mut game: ResMut<Game>,
+    mut race: ResMut<Race>,
+    mut wanted: ResMut<Wanted>,
+    mut muted: ResMut<Muted>,
+    mut clock: ResMut<Time<Virtual>>,
+    mut exit: MessageWriter<AppExit>,
+    mut commands: Commands,
+    player: Query<Entity, With<Player>>,
+    mut stick: Local<bool>,
+) {
+    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
+    let key = |list: &[KeyCode]| list.iter().any(|k| keys.just_pressed(*k));
+    if key(&[KeyCode::Escape]) || pad(GamepadButton::Start) {
+        if game.mode != Mode::Menu && !game.results {
+            game.paused = !game.paused;
+            menu.at = 0;
+            if game.paused { clock.pause() } else { clock.unpause() }
+        }
+        return;
+    }
+    let list = items(&game);
+    if list.is_empty() {
+        return;
+    }
+    // The stick counts once each time it leaves the middle.
+    let tilt = pads.iter().next().map_or(0.0, |p| p.get(GamepadAxis::LeftStickY).unwrap_or(0.0));
+    let flicked = tilt.abs() > 0.6 && !*stick;
+    *stick = tilt.abs() > 0.4;
+    let n = list.len();
+    if key(&[KeyCode::ArrowDown, KeyCode::KeyS]) || pad(GamepadButton::DPadDown) || (flicked && tilt < 0.0) {
+        menu.at = (menu.at + 1) % n;
+    }
+    if key(&[KeyCode::ArrowUp, KeyCode::KeyW]) || pad(GamepadButton::DPadUp) || (flicked && tilt > 0.0) {
+        menu.at = (menu.at + n - 1) % n;
+    }
+    menu.at = menu.at.min(n - 1);
+    let left = key(&[KeyCode::ArrowLeft, KeyCode::KeyA]) || pad(GamepadButton::DPadLeft);
+    let right = key(&[KeyCode::ArrowRight, KeyCode::KeyD]) || pad(GamepadButton::DPadRight);
+    let mut go = key(&[KeyCode::Enter, KeyCode::Space]) || pad(GamepadButton::South);
+    // The mouse picks when it moves, so it doesn't fight the keys.
+    let cursor = window.physical_cursor_position();
+    let moved = cursor != *pointer;
+    *pointer = cursor;
+    let clicked = mouse.just_pressed(MouseButton::Left);
+    if let Some(cursor) = cursor
+        && (moved || clicked)
+        && let Some((row, ..)) = rows.iter().find(|(_, node, transform)| node.contains_point(**transform, cursor))
+    {
+        menu.at = row.0.min(n - 1);
+        go |= clicked;
+    }
+    let step = right as i32 - left as i32 + (go && !(left || right)) as i32;
+    match list[menu.at] {
+        Item::Rivals if step != 0 => {
+            let k = Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1) as i32;
+            race.skill = Skill::ALL[(k + step).rem_euclid(3) as usize];
+        }
+        Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
+        Item::Paint if step != 0 => {
+            game.paint = (game.paint as i32 + step).rem_euclid(PAINTS.len() as i32) as usize;
+            for car in &player {
+                commands.entity(car).insert(livery(game.paint));
+            }
+        }
+        Item::Sound if step != 0 => muted.0 = !muted.0,
+        item if go => match item {
+            Item::Race => wanted.0 = Some(Mode::Race),
+            Item::TimeTrial => wanted.0 = Some(Mode::TimeTrial),
+            Item::Free => wanted.0 = Some(Mode::Free),
+            Item::Resume => {
+                game.paused = false;
+                clock.unpause();
+            }
+            Item::Restart => wanted.0 = Some(game.mode),
+            Item::ToMenu => wanted.0 = Some(Mode::Menu),
+            Item::Quit => {
+                exit.write(AppExit::Success);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// Draws the menu that is up, afresh whenever something in it changes.
+fn show(
+    mut commands: Commands,
+    menu: Res<Menu>,
+    game: Res<Game>,
+    race: Res<Race>,
+    muted: Res<Muted>,
+    racers: Query<(&Racer, Has<Player>)>,
+    roots: Query<Entity, With<MenuRoot>>,
+    mut images: ResMut<Assets<Image>>,
+    mut title: Local<Option<Handle<Image>>>,
+    mut drawn: Local<String>,
+) {
+    let list = items(&game);
+    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, muted.0)).collect();
+    let mut standings: Vec<_> = if game.results { racers.iter().collect() } else { Vec::new() };
+    standings.sort_by_key(|(r, _)| r.place);
+    let table: Vec<(String, bool)> = standings
+        .iter()
+        .map(|(r, you)| (format!("{}  {:<6}  {}", r.place, r.name, r.finish.map_or("  -".into(), clock)), *you))
+        .collect();
+    let now = format!("{labels:?}{}{table:?}", menu.at);
+    if *drawn == now {
+        return;
+    }
+    *drawn = now;
+    for root in &roots {
+        commands.entity(root).despawn();
+    }
+    if list.is_empty() {
+        return;
+    }
+    let main = game.mode == Mode::Menu;
+    let title = title.get_or_insert_with(|| images.add(letters::image("FAHRGEFÜHL"))).clone();
+    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color));
+    commands
+        .spawn((
+            MenuRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: if main { AlignItems::Start } else { AlignItems::Center },
+                padding: UiRect::left(if main { percent(7) } else { px(0) }),
+                ..default()
+            },
+            GlobalZIndex(10),
+            BackgroundColor(if main { Color::NONE } else { Color::srgba(0.0, 0.0, 0.0, 0.45) }),
+        ))
+        .with_children(|root| {
+            if main {
+                root.spawn((ImageNode::new(title), Node { width: px(560), height: px(66), margin: UiRect::bottom(px(10)), ..default() }));
+                root.spawn((Node { width: px(560), height: px(5), margin: UiRect::bottom(px(26)), ..default() }, BackgroundColor(UI_RED)));
+            }
+            root.spawn((
+                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(14)), row_gap: px(3), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
+                BackgroundColor(UI_PANEL),
+            ))
+            .with_children(|panel| {
+                if !main {
+                    let head = if let Some((you, _)) = standings.iter().find(|(_, you)| *you) {
+                        match you.place {
+                            1 => "You win!".into(),
+                            place => format!("Finished {place}{}", ["", "st", "nd", "rd"].get(place).unwrap_or(&"th")),
+                        }
+                    } else {
+                        "Paused".to_string()
+                    };
+                    panel.spawn((text(30.0, Color::WHITE, head), Node { margin: UiRect::all(px(8)), ..default() }));
+                }
+                for (line, you) in table {
+                    panel.spawn((
+                        Node { padding: UiRect::axes(px(12), px(3)), border_radius: BorderRadius::all(px(4)), ..default() },
+                        BackgroundColor(if you { Color::srgba(1.0, 1.0, 1.0, 0.12) } else { Color::NONE }),
+                    ))
+                    .with_child(text(19.0, if you { Color::WHITE } else { UI_DIM }, line));
+                }
+                if game.results {
+                    panel.spawn(Node { height: px(10), ..default() });
+                }
+                for (k, label) in labels.into_iter().enumerate() {
+                    let on = k == menu.at;
+                    panel
+                        .spawn((
+                            Row(k),
+                            Node { padding: UiRect::axes(px(14), px(7)), border_radius: BorderRadius::all(px(5)), ..default() },
+                            BackgroundColor(if on { UI_RED } else { Color::NONE }),
+                        ))
+                        .with_child(text(22.0, if on { Color::WHITE } else { UI_DIM }, label));
+                }
+            });
+            if main {
+                let best = score::record().map_or("no lap on record yet".into(), |t| format!("best lap {}", clock(t)));
+                root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
+            }
+            let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     R: back on the road     Esc: pause\n\
+                        Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
+                        Drifting and slipstreaming fill the boost.     F1 tuning  F2 telemetry  B bot drives  T proving ground";
+            root.spawn((
+                text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
+                TextLayout::justify(if main { Justify::Left } else { Justify::Center }),
+                Node { margin: UiRect::top(px(if main { 10 } else { 22 })), ..default() },
+            ));
+        });
+}
+
+/// Countdown, final lap, the finish.
+fn race_news(race: Res<Race>, mut game: ResMut<Game>, mut banner: ResMut<Banner>, me: Query<&Racer, With<Player>>, circuit: Res<Circuit>, mut before: Local<(u32, bool)>) {
+    if game.mode != Mode::Race {
+        *before = (0, false);
+        return;
+    }
+    let Ok(me) = me.single() else { return };
+    match race.phase {
+        Phase::Countdown(_) => *before = (0, false),
+        Phase::Racing => {
+            if !before.1 {
+                before.1 = true;
+                banner.say("GO!", Color::srgb(0.45, 1.0, 0.5), 1.0);
+            }
+            let lap = (me.progress / circuit.length).max(0.0) as u32;
+            if lap > before.0 {
+                before.0 = lap;
+                if lap + 1 == race.laps {
+                    banner.say("FINAL LAP", Color::srgb(1.0, 0.85, 0.3), 2.0);
+                }
+            }
+        }
+        Phase::Finished => {
+            if before.0 != u32::MAX {
+                before.0 = u32::MAX;
+                banner.say("FINISH", Color::WHITE, 2.0);
+            }
+            if banner.left <= 0.0 {
+                game.results = true;
+            }
+        }
+        Phase::Off => {}
+    }
+}
+
+fn banner(time: Res<Time>, mut banner: ResMut<Banner>) {
+    if banner.left > 0.0 {
+        banner.left -= time.delta_secs();
+    }
+}
+
+/// While a menu is up, or the race is run, the car isn't the player's.
+pub fn hands_off(game: Res<Game>, race: Res<Race>, mut controls: ResMut<Controls>, mut bot: ResMut<Bot>, mut took: Local<bool>) {
+    if game.mode == Mode::Menu || game.paused {
+        *controls = Controls { gamepad: controls.gamepad, ..default() };
+    }
+    // Over the line, the bot brings the car home.
+    let home = game.mode == Mode::Race && race.phase == Phase::Finished;
+    if home != *took {
+        *took = home;
+        bot.0 = home;
+    }
+}

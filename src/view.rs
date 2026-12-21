@@ -11,6 +11,8 @@ use bevy::{
 use crate::{
     car::{CarSpec, CarState},
     controls::Player,
+    game::{Game, Mode},
+    race::{COUNTDOWN, Phase, Race},
 };
 
 pub struct ViewPlugin;
@@ -121,6 +123,10 @@ pub fn chase(
     car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,
     camera: Single<(&mut Transform, &mut Projection, &mut Chase, &mut MotionBlur), Without<Player>>,
     shake: Res<Shake>,
+    real: Res<Time<Real>>,
+    game: Res<Game>,
+    race: Res<Race>,
+    mut kick: Local<f32>,
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
@@ -150,7 +156,9 @@ pub fn chase(
 
     let dir = Vec3::new(-chase.yaw.sin(), 0.0, -chase.yaw.cos());
     let fast = (chase.speed / 75.0).clamp(0.0, 1.0);
-    let fov = settings.fov_slow + (settings.fov_fast - settings.fov_slow) * fast * fast.sqrt();
+    // Boost widens the view for as long as it burns.
+    *kick += (state.boosting as i32 as f32 - *kick) * (1.0 - (-5.0 * dt).exp());
+    let mut fov = settings.fov_slow + (settings.fov_fast - settings.fov_slow) * fast * fast.sqrt() + 9.0 * *kick;
     let car_pos = car_tf.translation;
 
     // Height: a critically damped spring toward the car's, fed its vertical
@@ -180,6 +188,26 @@ pub fn chase(
             cam_tf.translation = car_tf.transform_point(Vec3::new(0.0, 0.75, -0.6));
             cam_tf.rotation = car_tf.rotation;
         }
+    }
+    if game.mode == Mode::Menu {
+        // Slowly round the parked car, which stands right of the menu.
+        let a = real.elapsed_secs() * 0.10 + 0.6;
+        let out = Vec3::new(a.sin(), 0.0, a.cos());
+        cam_tf.translation = car_pos + out * 6.0 + Vec3::Y * (0.75 + 0.35 * (a * 0.7).sin());
+        cam_tf.look_at(car_pos + Vec3::Y * 0.15 + out.cross(Vec3::Y) * 1.5, Vec3::Y);
+        fov = 42.0;
+        chase.ready = false;
+    } else if let Phase::Countdown(left) = race.phase
+        && left > 1.0
+    {
+        // From in front of the grid round to behind the car.
+        let t = 1.0 - (left - 1.0) / (COUNTDOWN - 1.0);
+        let t = t * t * (3.0 - 2.0 * t);
+        let ahead = cam_tf.translation + cam_tf.rotation * Vec3::NEG_Z * 9.0;
+        let behind = cam_tf.translation - car_pos;
+        cam_tf.translation = car_pos + Quat::from_rotation_y(-(1.0 - t) * 2.7) * behind * Vec3::new(1.0, 0.45 + 0.55 * t, 1.0);
+        let look = car_pos.lerp(ahead, ((t - 0.8) * 5.0).clamp(0.0, 1.0));
+        cam_tf.look_at(look + Vec3::Y * 0.4 * (1.0 - t), Vec3::Y);
     }
     // Shake: a few incommensurate sines, so it never repeats visibly.
     let amount = (shake.trauma * shake.trauma + 0.15 * shake.buzz) * settings.shake;

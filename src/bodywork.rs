@@ -21,11 +21,13 @@ pub struct Livery {
     pub paint: Color,
     /// Two stripes over the car, if any.
     pub stripes: Option<Color>,
+    /// See-through: a recorded lap, not a car.
+    pub ghost: bool,
 }
 
 impl Default for Livery {
     fn default() -> Self {
-        Self { paint: Color::srgb(0.60, 0.012, 0.018), stripes: None }
+        Self { paint: Color::srgb(0.60, 0.012, 0.018), stripes: None, ghost: false }
     }
 }
 
@@ -470,13 +472,15 @@ fn wheel(radius: f32, out: f32) -> (Shape, Shape, Shape) {
 
 fn dress_cars(
     mut commands: Commands,
-    cars: Query<(Entity, &CarSpec, Option<&Livery>), Added<CarState>>,
+    cars: Query<(Entity, &CarSpec, Option<&Livery>), Or<(Added<CarState>, Changed<Livery>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     for (entity, spec, livery) in &cars {
         let livery = livery.copied().unwrap_or_default();
+        // A new coat: start over.
+        commands.entity(entity).despawn_related::<Children>();
         let linear = |c: Color| {
             let c = c.to_linear();
             Vec3::new(c.red, c.green, c.blue)
@@ -504,6 +508,15 @@ fn dress_cars(
             depth_bias: 60.0,
             ..default()
         });
+        if livery.ghost {
+            for handle in [&paint, &glass, &trim, &head, &tail, &rubber, &metal] {
+                if let Some(mut material) = materials.get_mut(handle) {
+                    material.base_color = livery.paint.with_alpha(0.22);
+                    material.emissive = LinearRgba::rgb(0.02, 0.08, 0.12);
+                    material.alpha_mode = AlphaMode::Blend;
+                }
+            }
+        }
         commands.entity(entity).insert((Visibility::default(), Lamps(tail.clone()))).with_children(|car| {
             car.spawn((BodyLook, Transform::default(), Visibility::default())).with_children(|look| {
                 for (shape, material) in [(parts.paint, paint), (parts.glass, glass), (parts.trim, trim.clone()), (parts.head, head), (parts.tail, tail)] {
@@ -511,13 +524,15 @@ fn dress_cars(
                 }
             });
             let road = spec.mount(0).y - spec.wheel_radius;
-            car.spawn((
+            if !livery.ghost {
+                car.spawn((
                 Underneath,
                 Mesh3d(meshes.add(Plane3d::default().mesh().size(2.5, 5.1))),
                 MeshMaterial3d(shade),
                 NotShadowCaster,
                 Transform::from_xyz(0.0, road + 0.03, 0.0),
-            ));
+                ));
+            }
             for index in 0..4 {
                 let out = if index % 2 == 0 { -1.0 } else { 1.0 };
                 let (tyre, rim, hub) = wheel(spec.wheel_radius, out);

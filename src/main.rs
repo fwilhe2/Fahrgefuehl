@@ -8,6 +8,7 @@ mod bodywork;
 mod car;
 mod circuit;
 mod controls;
+mod game;
 mod hud;
 mod juice;
 mod letters;
@@ -15,6 +16,7 @@ mod race;
 mod replay;
 mod roadside;
 mod scenery;
+mod score;
 mod shapes;
 mod sky;
 mod sound;
@@ -147,6 +149,8 @@ fn main() {
         sound::SoundPlugin,
         juice::JuicePlugin,
         replay::ReplayPlugin,
+        game::GamePlugin,
+        score::ScorePlugin,
         tuning::TuningPlugin,
     ))
     .add_plugins(roadside::RoadsideVisuals)
@@ -159,14 +163,16 @@ fn main() {
     .insert_resource(circuit)
     .add_systems(Update, circuit::switch_ground);
     if let Ok(path) = std::env::var("RACING_SCREENSHOT") {
-        let after: f32 = std::env::var("RACING_SHOT_AFTER").ok().and_then(|s| s.parse().ok()).unwrap_or(3.0);
-        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<bool>, mut exit: MessageWriter<AppExit>| {
+        // One time or several, `3,8.5`: out.png, then out-2.png and so on.
+        let after: Vec<f32> = std::env::var("RACING_SHOT_AFTER").unwrap_or("3".into()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<usize>, mut exit: MessageWriter<AppExit>| {
             let t = time.elapsed_secs();
-            if !*taken && t > after {
-                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
-                *taken = true;
+            if after.get(*taken).is_some_and(|at| t > *at) {
+                *taken += 1;
+                let path = if *taken == 1 { path.clone() } else { path.replace(".png", &format!("-{}.png", *taken)) };
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
             }
-            if t > after + 1.5 {
+            if t > after.last().unwrap_or(&3.0) + 1.5 {
                 exit.write(AppExit::Success);
             }
         });

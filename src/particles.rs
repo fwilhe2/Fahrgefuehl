@@ -7,6 +7,7 @@ use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude
 use crate::{
     car::{CarSpec, CarState},
     shapes::Shape,
+    sky::Mood,
     textures,
 };
 use avian3d::prelude::LinearVelocity;
@@ -133,8 +134,10 @@ fn emit(
     mut particles: ResMut<Particles>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut cars: Query<(&CarSpec, &CarState, &GlobalTransform, &LinearVelocity, &mut Emits)>,
+    mood: Res<Mood>,
 ) {
     let dt = time.delta_secs();
+    let wet = *mood == Mood::Rain;
     if dt <= 0.0 {
         return;
     }
@@ -153,6 +156,9 @@ fn emit(
                 0.0
             } else if wheel.soft {
                 ((state.speed.abs() - 4.0) / 20.0).clamp(0.0, 0.7) + 0.6 * slide
+            } else if wet {
+                // Spray, from the rear wheels most.
+                ((state.speed.abs() - 9.0) / 40.0).clamp(0.0, 1.0) * if i < 2 { 0.5 } else { 1.1 }
             } else if slide > 0.25 && state.speed.abs() > 3.0 {
                 slide
             } else {
@@ -173,9 +179,9 @@ fn emit(
                     velocity: v * 0.32 + j * 1.3 + Vec3::Y * 0.7,
                     age: 0.0,
                     life: if soft { 0.9 + 0.8 * r } else { 1.1 + 1.2 * r },
-                    size: (0.45, if soft { 2.4 } else { 3.4 } + s),
+                    size: (0.45, if soft || wet { 2.4 } else { 3.4 } + s),
                     color: if soft { Vec3::new(0.42, 0.33, 0.20) } else { Vec3::new(0.80, 0.80, 0.82) },
-                    alpha: if soft { 0.42 } else { 0.18 + 0.24 * slide },
+                    alpha: if soft { 0.42 } else if wet { 0.17 } else { 0.18 + 0.24 * slide },
                     drag: 2.2,
                     fall: if soft { 0.6 } else { -0.5 },
                     glows: false,
@@ -248,7 +254,15 @@ fn emit(
 }
 
 /// Moves them on and draws them.
-fn fly(time: Res<Time>, mut particles: ResMut<Particles>, camera: Single<&GlobalTransform, With<Camera3d>>, mut meshes: ResMut<Assets<Mesh>>, mut blank: Local<bool>) {
+fn fly(
+    time: Res<Time>,
+    mood: Res<Mood>,
+    mut particles: ResMut<Particles>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut blank: Local<bool>,
+    mut eye_before: Local<Vec3>,
+) {
     let dt = time.delta_secs();
     let particles = &mut *particles;
     particles.all.retain_mut(|p| {
@@ -261,10 +275,11 @@ fn fly(time: Res<Time>, mut particles: ResMut<Particles>, camera: Single<&Global
         }
         p.age < p.life
     });
-    if particles.all.is_empty() && *blank {
+    let rain = *mood == Mood::Rain;
+    if particles.all.is_empty() && *blank && !rain {
         return;
     }
-    *blank = particles.all.is_empty();
+    *blank = particles.all.is_empty() && !rain;
     let eye = camera.translation();
     // Far ones first, so near ones mix over them.
     particles.all.sort_by(|a, b| b.at.distance_squared(eye).total_cmp(&a.at.distance_squared(eye)));
@@ -291,6 +306,32 @@ fn fly(time: Res<Time>, mut particles: ResMut<Particles>, camera: Single<&Global
             c[3] = alpha;
         }
     }
+    if rain {
+        // Drops in a box that goes with the camera, each falling through
+        // it over and over; drawn as long as they move past the eye.
+        let moved = if dt > 0.0 { (eye - *eye_before) / dt } else { Vec3::ZERO };
+        let moved = if moved.length() > 120.0 { Vec3::ZERO } else { moved };
+        let fall = Vec3::new(1.2, -11.0, 0.6);
+        const BOX: Vec3 = Vec3::new(26.0, 12.0, 26.0);
+        let t = time.elapsed_secs();
+        for k in 0..420 {
+            let r = |n: u32| textures::hash(k, n as i32, 911);
+            let home = Vec3::new(r(0), r(1), r(2)) * BOX + fall * t;
+            let at = eye + (home - eye).rem_euclid(BOX) - BOX / 2.0;
+            let away = at - eye;
+            if away.dot(camera.forward().as_vec3()) < 0.8 {
+                continue;
+            }
+            let along = (fall - moved) * 0.016;
+            let across = along.cross(away.normalize_or(Vec3::Z)).normalize_or(right) * 0.008;
+            let from = smoke.positions.len();
+            smoke.quad([at - across - along, at + across - along, at + across + along, at - across + along], Vec3::new(0.78, 0.82, 0.88));
+            for c in &mut smoke.colors[from..] {
+                c[3] = 0.55 * ((away.length() - 2.0) / 3.0).clamp(0.0, 1.0);
+            }
+        }
+    }
+    *eye_before = eye;
     for (shape, handle) in [(smoke, &particles.smoke), (glow, &particles.glow)] {
         let mesh = if shape.is_empty() { empty() } else { shape.mesh() };
         let _ = meshes.insert(handle.id(), mesh);

@@ -11,7 +11,7 @@ use bevy::prelude::*;
 
 use crate::{
     bodywork::Livery,
-    car::{CarInput, CarSpec, CarState, car_bundle, drive, reset_cars},
+    car::{CarInput, CarSpec, CarState, RoadGrip, car_bundle, drive, reset_cars},
     circuit::{Aim, Circuit, LapTimer, STEP, WIDTH, pilot},
     controls::Player,
 };
@@ -198,6 +198,7 @@ fn rivals_drive(
     time: Res<Time>,
     race: Res<Race>,
     circuit: Option<Res<Circuit>>,
+    road: Option<Res<RoadGrip>>,
     mut cars: Query<(Entity, &CarSpec, &CarState, &Position, &Rotation, &LapTimer, &Racer, &mut CarInput, Option<&mut Rival>)>,
 ) {
     let Some(circuit) = circuit else { return };
@@ -222,6 +223,8 @@ fn rivals_drive(
         .collect();
     let player = others.iter().find(|o| !o.rival).map(|o| o.progress);
     let length = circuit.length;
+    // Corner speed goes with the root of the grip.
+    let careful = road.map_or(1.0, |r| r.0.sqrt() * 0.985);
 
     for (entity, spec, state, pos, rot, timer, racer, mut input, rival) in &mut cars {
         let Some(mut rival) = rival else { continue };
@@ -268,7 +271,7 @@ fn rivals_drive(
         // Close to the player at both ends of the field.
         let lead = player.map_or(0.0, |p| me.progress - p);
         let band = if racer.finish.is_some() { 0.0 } else { -(lead / 220.0).clamp(-1.0, 1.0) * if lead > 0.0 { 0.045 } else { 0.03 } };
-        let pace = race.skill.pace() * rival.talent + band;
+        let pace = (race.skill.pace() * rival.talent + band) * careful;
         let aim = Aim { offset: rival.offset, pace: if racer.finish.is_some() { 0.7 } else { pace }, limit };
         let reset = input.reset;
         *input = pilot(&circuit, spec, state, pos.0, rot.0, timer.at, aim);
@@ -348,6 +351,68 @@ fn places(race: Res<Race>, mut cars: Query<&mut Racer>) {
     for (k, racer) in order.iter_mut().enumerate() {
         if racer.place != k + 1 {
             racer.place = k + 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The game's physics without a window, a player's car on the grid.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, crate::SimPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / crate::car::PHYSICS_HZ)));
+        crate::track::spawn_ground(&mut app.world_mut().commands());
+        let circuit = Circuit::build();
+        crate::circuit::spawn_circuit(&mut app.world_mut().commands(), &circuit);
+        let grid = circuit.grid();
+        app.insert_resource(circuit);
+        app.world_mut().spawn((car_bundle(CarSpec::default(), grid), LapTimer::default(), Player));
+        app.finish();
+        app.cleanup();
+        app.update();
+        app
+    }
+
+    fn count<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {
+        app.world_mut().query_filtered::<(), F>().iter(app.world()).count()
+    }
+
+    #[test]
+    fn a_race_can_be_started_again_and_left() {
+        let mut app = app();
+        start(app.world_mut());
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_eq!((count::<With<Racer>>(&mut app), count::<With<Rival>>(&mut app)), (6, 5));
+        start(app.world_mut());
+        assert_eq!((count::<With<Racer>>(&mut app), count::<With<Rival>>(&mut app)), (6, 5));
+        stop(app.world_mut());
+        app.update();
+        assert_eq!((count::<With<Racer>>(&mut app), count::<With<Rival>>(&mut app)), (0, 0));
+    }
+
+    #[test]
+    fn nobody_moves_before_green_and_everybody_after() {
+        let mut app = app();
+        start(app.world_mut());
+        let places = |app: &mut App| app.world_mut().query_filtered::<&Position, With<Rival>>().iter(app.world()).map(|p| p.0).collect::<Vec<_>>();
+        app.update();
+        let grid = places(&mut app);
+        for _ in 0..(COUNTDOWN * 0.9 * 120.0) as usize {
+            app.update();
+        }
+        for (a, b) in grid.iter().zip(places(&mut app)) {
+            assert!((*a - b).with_y(0.0).length() < 0.2, "crept from {a} to {b}");
+        }
+        for _ in 0..5 * 120 {
+            app.update();
+        }
+        for (a, b) in grid.iter().zip(places(&mut app)) {
+            assert!((*a - b).with_y(0.0).length() > 20.0, "still at {b}");
         }
     }
 }

@@ -19,7 +19,10 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::textures::{fbm, noise};
+use crate::{
+    car::RoadGrip,
+    textures::{fbm, noise},
+};
 
 /// cd/m² for a radiance of 1 here: what the camera's default exposure
 /// shows as 1.
@@ -150,6 +153,7 @@ fn hang(
         return;
     }
     *done = Some(*mood);
+    commands.insert_resource(RoadGrip(if *mood == Mood::Rain { 0.86 } else { 1.0 }));
     let air = mood.air();
     let (sky, diffuse, specular) = bake(&air);
     let (sky, diffuse, specular) = (images.add(sky), images.add(diffuse), images.add(specular));

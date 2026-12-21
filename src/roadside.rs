@@ -8,6 +8,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use crate::{
     circuit::{Circuit, STEP, Sample, WALL_HEIGHT, WALL_THICK, WIDTH},
     letters,
+    race::{COUNTDOWN, Phase, Race},
     sky::Mood,
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
@@ -17,7 +18,27 @@ pub struct RoadsideVisuals;
 
 impl Plugin for RoadsideVisuals {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (road, walls, beside)).add_systems(Update, (float, wet));
+        app.add_systems(Startup, (road, walls, beside)).add_systems(Update, (float, wet, start_lights));
+    }
+}
+
+/// One of the five lamps under the gantry.
+#[derive(Component)]
+struct StartLamp(usize);
+
+/// Red one after another on the grid, green at the start, then dark.
+fn start_lights(race: Res<Race>, lamps: Query<(&StartLamp, &MeshMaterial3d<StandardMaterial>)>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    for (StartLamp(k), material) in &lamps {
+        let glow = match race.phase {
+            Phase::Countdown(left) if left < COUNTDOWN - 0.25 - 0.65 * *k as f32 => LinearRgba::rgb(16.0, 0.5, 0.2),
+            Phase::Racing if race.clock < 2.5 => LinearRgba::rgb(0.6, 14.0, 2.5),
+            _ => LinearRgba::BLACK,
+        };
+        if materials.get(&material.0).is_some_and(|m| m.emissive != glow)
+            && let Some(mut m) = materials.get_mut(&material.0)
+        {
+            m.emissive = glow;
+        }
     }
 }
 
@@ -597,6 +618,13 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
     let painted = materials.add(StandardMaterial { perceptual_roughness: 0.65, reflectance: 0.35, ..default() });
     let glazed = materials.add(StandardMaterial { perceptual_roughness: 0.08, metallic: 0.6, ..default() });
     let glow = materials.add(StandardMaterial { emissive: LinearRgba::rgb(9.0, 8.4, 7.0), ..default() });
+    let lamp = meshes.add(Cylinder::new(0.2, 0.06));
+    for k in 0..5 {
+        let at = beside_road(&circuit, 0.0, 0.0, 0.0) * Transform::from_xyz((k as f32 - 2.0) * 0.75, 5.95, 0.36).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
+        let glass = materials.add(StandardMaterial { base_color: Color::srgb(0.06, 0.05, 0.05), perceptual_roughness: 0.3, ..default() });
+        commands.spawn((StartLamp(k), Mesh3d(lamp.clone()), MeshMaterial3d(glass), at));
+    }
+
     let mut spawn = |commands: &mut Commands, name: &str, shape: Shape, material: &Handle<StandardMaterial>| {
         commands.spawn((Name::new(name.to_string()), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(material.clone()))).id()
     };

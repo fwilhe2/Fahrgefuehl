@@ -455,3 +455,77 @@ pub fn hands_off(game: Res<Game>, race: Res<Race>, mut controls: ResMut<Controls
         bot.0 = home;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(mode: Mode) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<AppExit>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Menu>()
+            .init_resource::<Race>()
+            .init_resource::<Muted>()
+            .init_resource::<Graphics>()
+            .init_resource::<Mood>()
+            .insert_resource(Wanted(None))
+            .insert_resource(Game { mode, paused: false, paint: 0, results: false })
+            .add_systems(Update, choose);
+        app.world_mut().spawn(Window::default());
+        app
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(key);
+        keys.clear();
+    }
+
+    #[test]
+    fn the_menu_picks_what_it_says() {
+        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free)] {
+            let mut app = app(Mode::Menu);
+            for _ in 0..downs {
+                press(&mut app, KeyCode::ArrowDown);
+            }
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.world().resource::<Wanted>().0, Some(mode));
+        }
+    }
+
+    #[test]
+    fn choices_change_and_come_round() {
+        let mut app = app(Mode::Menu);
+        for item in [Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
+            let at = MAIN.iter().position(|i| *i == item).unwrap();
+            app.world_mut().resource_mut::<Menu>().at = at;
+            let label = |app: &App| {
+                let w = app.world();
+                item.label(w.resource::<Game>(), w.resource::<Race>(), w.resource::<Graphics>(), *w.resource::<Mood>(), w.resource::<Muted>().0)
+            };
+            let before = label(&app);
+            press(&mut app, KeyCode::ArrowRight);
+            assert_ne!(before, label(&app));
+            press(&mut app, KeyCode::ArrowLeft);
+            assert_eq!(before, label(&app));
+        }
+    }
+
+    #[test]
+    fn escape_pauses_and_resumes() {
+        let mut app = app(Mode::Race);
+        press(&mut app, KeyCode::Escape);
+        assert!(app.world().resource::<Game>().paused && app.world().resource::<Time<Virtual>>().is_paused());
+        press(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<Game>().paused && !app.world().resource::<Time<Virtual>>().is_paused());
+        press(&mut app, KeyCode::Escape);
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<Wanted>().0, Some(Mode::Race), "restart");
+    }
+}

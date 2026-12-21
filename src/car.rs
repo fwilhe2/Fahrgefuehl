@@ -400,6 +400,10 @@ pub struct CarInput {
     pub reset: bool,
 }
 
+/// The road's grip against a dry one's; without it, dry.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct RoadGrip(pub f32);
+
 /// Ground that is grass, all but the paved part of it (x and z from and
 /// to): less grip, more drag, uneven.
 #[derive(Component, Clone, Copy, Debug)]
@@ -600,6 +604,7 @@ pub fn drive(
     collisions: Collisions,
     bodies: Query<&RigidBody>,
     meadows: Query<&Meadow>,
+    road: Option<Res<RoadGrip>>,
     mut cars: Query<(Entity, &CarSpec, &CarInput, &mut CarState, Forces)>,
 ) {
     let dt = time.delta_secs();
@@ -607,6 +612,7 @@ pub fn drive(
         return;
     }
     let ground = SpatialQueryFilter::from_mask(Layer::Static);
+    let road = road.map_or(1.0, |r| r.0);
     for (entity, spec, input, mut state, mut forces) in &mut cars {
         let state = &mut *state;
         wall_glance(entity, &collisions, &bodies, state, &mut forces);
@@ -760,7 +766,7 @@ pub fn drive(
             let v_side = v.dot(side);
 
             let sensitivity = (1.0 - spec.load_sensitivity * (grip_load / static_load - 1.0)).clamp(0.5, 1.2);
-            let mut mu = spec.grip * sensitivity;
+            let mut mu = spec.grip * sensitivity * road;
             if !front {
                 mu *= spec.grip_rear;
             }

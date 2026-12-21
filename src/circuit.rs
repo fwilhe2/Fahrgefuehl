@@ -13,7 +13,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use crate::{
-    car::{CarInput, CarSpec, CarState, Layer, reset_cars},
+    car::{CarInput, CarSpec, CarState, Layer, RoadGrip, reset_cars},
     controls::{Bot, Player},
 };
 
@@ -440,6 +440,7 @@ pub fn reset_onto_road(circuit: Option<Res<Circuit>>, mut cars: Query<(&CarInput
 pub fn bot_drives(
     bot: Option<Res<Bot>>,
     circuit: Option<Res<Circuit>>,
+    road: Option<Res<RoadGrip>>,
     mut cars: Query<(&CarSpec, &CarState, &Position, &Rotation, &LapTimer, &mut CarInput), With<Player>>,
 ) {
     let (Some(bot), Some(circuit)) = (bot, circuit) else { return };
@@ -448,7 +449,7 @@ pub fn bot_drives(
     }
     for (spec, state, pos, rot, timer, mut input) in &mut cars {
         let reset = input.reset;
-        *input = pilot(&circuit, spec, state, pos.0, rot.0, timer.at, Aim::default());
+        *input = pilot(&circuit, spec, state, pos.0, rot.0, timer.at, Aim { pace: road.as_ref().map_or(1.0, |r| r.0.sqrt() * 0.985), ..default() });
         input.reset = reset;
     }
 }

@@ -21,7 +21,28 @@ chicane, a hairpin, a crest and a banked 180°, walls on both sides, a lap
 timer with three sectors. `T` switches to the proving ground (runway,
 wall, slalom, skidpad, humps, jump) and back.
 
-Needs `systemd-devel` (libudev, for gamepads) on Fedora.
+### Build dependencies on Linux
+
+Besides Rust, the build needs a C toolchain, pkg-config and the headers of
+ALSA (sound), libudev (gamepads), X11 and Wayland with xkbcommon (windows).
+
+Debian and Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
+    libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev
+```
+
+Fedora:
+
+```sh
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel systemd-devel \
+    libX11-devel libxkbcommon-devel libxkbcommon-x11 wayland-devel
+```
+
+A missing package shows up as a build script failing with "Package alsa
+was not found" (or libudev, wayland-client): install the package above
+and run `cargo run` again.
 
 ## Controls
 

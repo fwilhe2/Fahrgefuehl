@@ -28,6 +28,7 @@ mod score;
 mod settings;
 mod shaders;
 mod shapes;
+mod sights;
 mod sky;
 mod sound;
 mod stadium;

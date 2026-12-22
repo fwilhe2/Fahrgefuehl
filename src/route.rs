@@ -178,7 +178,143 @@ pub fn slant(t: f64) -> f64 {
 
 pub fn height(t: f64) -> f64 {
     let [_, near, wide] = swing(t);
-    near * (wave(HILLS[0], t) + wave(HILLS[1], t)) + wide * wave(HILLS[2], t)
+    let mut y = near * (wave(HILLS[0], t) + wave(HILLS[1], t)) + wide * wave(HILLS[2], t);
+    for (span, middle) in spans() {
+        y += span.rise(t - middle);
+    }
+    for (tunnel, middle) in tunnels() {
+        y -= tunnel.dig * tunnel.deep(t - middle);
+    }
+    y
+}
+
+/// A bridge over a valley or a canal.
+pub struct Span {
+    /// What it crosses.
+    pub name: &'static str,
+    km: f64,
+    /// Half its length, m.
+    pub half: f64,
+    /// How far the road climbs to it out of the plain, and how deep the
+    /// valley is under that, m.
+    raise: f64,
+    pub depth: f64,
+    /// Half the river's width, m.
+    pub water: f64,
+}
+
+const fn span(name: &'static str, km: f64, half: f64, raise: f64, depth: f64, water: f64) -> Span {
+    Span { name, km, half, raise, depth, water }
+}
+
+const SPANS: [Span; 8] = [
+    span("NORD-OSTSEE-KANAL", 13.4, 430.0, 36.0, 2.0, 55.0),
+    span("WERRA", 91.7, 350.0, 0.0, 46.0, 24.0),
+    span("FULDA", 97.6, 340.0, 0.0, 42.0, 20.0),
+    span("SINN", 121.0, 400.0, 0.0, 50.0, 11.0),
+    span("MAIN", 137.0, 400.0, 0.0, 34.0, 46.0),
+    span("KOCHER", 150.6, 460.0, 0.0, 58.0, 12.0),
+    span("NECKAR", 156.0, 330.0, 0.0, 24.0, 32.0),
+    span("NECKAR", 183.4, 330.0, 0.0, 56.0, 11.0),
+];
+
+impl Span {
+    /// How much higher the road is for it, `off` metres from its middle.
+    fn rise(&self, off: f64) -> f64 {
+        self.raise * (1.0 - smoothstep(150.0, 1300.0, off.abs()))
+    }
+
+    /// How far the ground is below the road, and below the country's own
+    /// level.
+    pub fn gap(&self, off: f64) -> (f64, f64) {
+        let open = 1.0 - smoothstep(self.half - 90.0, self.half, off.abs());
+        (open * (self.rise(off) + self.depth), open * self.depth)
+    }
+
+    /// The river's level.
+    pub fn level(&self, middle: f64) -> f64 {
+        height(middle) - self.raise - self.depth - 1.5
+    }
+}
+
+/// Whether there is water `u` right of the road, or its bank.
+pub fn wet(t: f64, u: f32) -> bool {
+    lake(t, u) > 0.15 || spans().iter().any(|(span, middle)| (t - middle).abs() < span.water + 32.0)
+}
+
+/// How long a piece of road is, m: tunnels begin and end with one.
+pub const PIECE: f64 = 256.0;
+
+pub struct Tunnel {
+    pub name: &'static str,
+    km: f64,
+    /// How many pieces long.
+    pub long: i64,
+    /// How far the road goes down for it, and how high the hill over it is, m.
+    pub dig: f64,
+    pub hill: f64,
+}
+
+const TUNNELS: [Tunnel; 3] = [
+    Tunnel { name: "ELBTUNNEL", km: 33.4, long: 4, dig: 19.0, hill: 0.0 },
+    Tunnel { name: "ENGELBERGTUNNEL", km: 167.2, long: 4, dig: 0.0, hill: 19.0 },
+    Tunnel { name: "HOHENTWIEL", km: 196.8, long: 2, dig: 0.0, hill: 15.0 },
+];
+
+impl Tunnel {
+    /// 1 in it, falling to 0 before it and after.
+    pub fn deep(&self, off: f64) -> f64 {
+        let half = self.long as f64 * PIECE / 2.0;
+        1.0 - smoothstep(half + 20.0, half + 560.0, off.abs())
+    }
+
+    /// Its first piece.
+    pub fn first(&self, middle: f64) -> i64 {
+        (middle / PIECE).round() as i64 - self.long / 2
+    }
+}
+
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The bridges, each with its middle's `t`.
+pub fn spans() -> &'static [(Span, f64)] {
+    static ALL: OnceLock<Vec<(Span, f64)>> = OnceLock::new();
+    ALL.get_or_init(|| SPANS.into_iter().map(|s| { let t = at(s.km * 1000.0); (s, t) }).collect())
+}
+
+/// The tunnels, each with its middle's `t`.
+pub fn tunnels() -> &'static [(Tunnel, f64)] {
+    static ALL: OnceLock<Vec<(Tunnel, f64)>> = OnceLock::new();
+    ALL.get_or_init(|| TUNNELS.into_iter().map(|s| { let t = (at(s.km * 1000.0) / PIECE).round() * PIECE; (s, t) }).collect())
+}
+
+/// Whether piece `k` runs underground.
+pub fn underground(k: i64) -> bool {
+    tunnels().iter().any(|(tunnel, middle)| (tunnel.first(*middle)..tunnel.first(*middle) + tunnel.long).contains(&k))
+}
+
+/// Whether piece `k` is in the cutting before a tunnel, or in one.
+pub fn in_cutting(k: i64) -> bool {
+    (k - 2..=k + 2).any(underground)
+}
+
+/// Whether piece `k` has some of a bridge in it.
+pub fn on_bridge(k: i64) -> bool {
+    let middle = (k as f64 + 0.5) * PIECE;
+    spans().iter().any(|(span, at)| (middle - at).abs() < span.half + PIECE / 2.0)
+}
+
+/// The lake on the left at the end of the way: how much of it there is `u`
+/// right of the road, and its level.
+pub const LAKE: f32 = -7.0;
+
+pub fn lake(t: f64, u: f32) -> f32 {
+    let km = along(t) / 1000.0;
+    let shore = smoothstep(199.0, 200.2, km) * (1.0 - smoothstep(206.5, 208.0, km));
+    (shore * smoothstep(55.0, 120.0, -u as f64) * (1.0 - smoothstep(3300.0, 4300.0, -u as f64))) as f32
 }
 
 /// The wide swells alone, which the country shares with the road.

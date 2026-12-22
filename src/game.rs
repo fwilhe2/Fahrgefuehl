@@ -19,6 +19,7 @@ use crate::{
     settings::{Graphics, Quality},
     sky::Mood,
     sound::Muted,
+    tempomat::Tempomat,
     tracks::TRACKS,
 };
 
@@ -226,6 +227,7 @@ enum Item {
     Screen,
     Sound,
     Quit,
+    Tempomat,
     Resume,
     Restart,
     ToMenu,
@@ -233,6 +235,7 @@ enum Item {
 
 const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
+const PAUSE_AUTOBAHN: &[Item] = &[Item::Resume, Item::Restart, Item::Tempomat, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
 /// The menu that is up, if any.
@@ -242,14 +245,14 @@ fn items(game: &Game) -> &'static [Item] {
     } else if game.results {
         RESULTS
     } else if game.paused {
-        PAUSE
+        if game.mode == Mode::Autobahn { PAUSE_AUTOBAHN } else { PAUSE }
     } else {
         &[]
     }
 }
 
 impl Item {
-    fn label(self, game: &Game, race: &Race, graphics: &Graphics, mood: Mood, muted: bool) -> String {
+    fn label(self, game: &Game, race: &Race, graphics: &Graphics, mood: Mood, muted: bool, tempomat: &Tempomat) -> String {
         match self {
             Item::Race => "Race".into(),
             Item::TimeTrial => "Time trial".into(),
@@ -269,6 +272,7 @@ impl Item {
             Item::Graphics => format!("Graphics  < {:?} >", graphics.quality),
             Item::Screen => format!("Screen    < {} >", if graphics.fullscreen { "full" } else { "window" }),
             Item::Sound => format!("Sound     < {} >", if muted { "off" } else { "on" }),
+            Item::Tempomat => format!("Tempomat  < {} >", if tempomat.on { format!("{} km/h", tempomat.kmh) } else { "off".into() }),
             Item::Quit => "Quit".into(),
             Item::Resume => "Resume".into(),
             Item::Restart => "Restart".into(),
@@ -301,7 +305,7 @@ fn choose(
     mut race: ResMut<Race>,
     mut wanted: ResMut<Wanted>,
     mut muted: ResMut<Muted>,
-    (mut graphics, mut mood): (ResMut<Graphics>, ResMut<Mood>),
+    (mut graphics, mut mood, mut tempomat): (ResMut<Graphics>, ResMut<Mood>, ResMut<Tempomat>),
     mut clock: ResMut<Time<Virtual>>,
     mut exit: MessageWriter<AppExit>,
     (mut commands, player): (Commands, Query<Entity, With<Player>>),
@@ -362,6 +366,9 @@ fn choose(
         }
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
         Item::Handling if step != 0 => game.style = game.style.step(step),
+        // Enter turns it on and off.
+        Item::Tempomat if left || right => tempomat.step(step),
+        Item::Tempomat if go => tempomat.toggle(),
         Item::Paint if step != 0 => {
             game.paint = (game.paint as i32 + step).rem_euclid(PAINTS.len() as i32) as usize;
             for car in &player {
@@ -407,7 +414,7 @@ fn show(
     game: Res<Game>,
     race: Res<Race>,
     muted: Res<Muted>,
-    (graphics, mood): (Res<Graphics>, Res<Mood>),
+    (graphics, mood, tempomat): (Res<Graphics>, Res<Mood>, Res<Tempomat>),
     racers: Query<(&Racer, Has<Player>)>,
     roots: Query<Entity, With<MenuRoot>>,
     mut images: ResMut<Assets<Image>>,
@@ -415,7 +422,7 @@ fn show(
     mut drawn: Local<String>,
 ) {
     let list = items(&game);
-    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, *mood, muted.0)).collect();
+    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, *mood, muted.0, &tempomat)).collect();
     let mut standings: Vec<_> = if game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings
@@ -504,6 +511,7 @@ fn show(
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
                         Drifting and slipstreaming fill the boost.     F or pad X: jump     V: ball camera (stadium)     H or pad right: next handling\n\
+                        Autobahn: X or pad left: tempomat     + and - or pad up and down: its speed\n\
                         F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
             root.spawn((
                 text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
@@ -581,6 +589,7 @@ mod tests {
             .init_resource::<Race>()
             .init_resource::<Muted>()
             .init_resource::<Graphics>()
+            .init_resource::<Tempomat>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
             .insert_resource(Game { mode, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: Style::default(), headline: String::new(), results: false })
@@ -617,7 +626,7 @@ mod tests {
             app.world_mut().resource_mut::<Menu>().at = at;
             let label = |app: &App| {
                 let w = app.world();
-                item.label(w.resource::<Game>(), w.resource::<Race>(), w.resource::<Graphics>(), *w.resource::<Mood>(), w.resource::<Muted>().0)
+                item.label(w.resource::<Game>(), w.resource::<Race>(), w.resource::<Graphics>(), *w.resource::<Mood>(), w.resource::<Muted>().0, w.resource::<Tempomat>())
             };
             let before = label(&app);
             press(&mut app, KeyCode::ArrowRight);

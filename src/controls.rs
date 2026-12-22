@@ -168,6 +168,7 @@ fn hand_over(mut controls: ResMut<Controls>, mut cars: Query<&mut CarInput, With
         input.steer = controls.steer;
         input.handbrake = controls.handbrake;
         input.boost = controls.boost;
+        input.calm = false;
         input.reset |= controls.reset;
         input.jump |= controls.jump;
     }

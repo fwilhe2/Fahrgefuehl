@@ -405,6 +405,8 @@ pub struct CarInput {
     pub handbrake: f32,
     /// Spend boost: above a half is on.
     pub boost: f32,
+    /// Only keeping a speed: high gears, low revs.
+    pub calm: bool,
     /// Put the car back on its wheels; cleared once done.
     pub reset: bool,
     /// Jump, where that is allowed (see `stunts`); cleared once done.
@@ -1020,6 +1022,9 @@ fn gear_ratio(spec: &CarSpec, gear: i32) -> f32 {
     }
 }
 
+/// Where the gearbox shifts up and down when all is calm, rpm.
+const CALM_SHIFTS: (f32, f32) = (4200.0, 2000.0);
+
 /// Picks the gear and returns the effective (throttle, brake): in reverse
 /// the pedals swap, as in most racing games.
 fn gearbox(spec: &CarSpec, input: &CarInput, state: &mut CarState, dt: f32) -> (f32, f32) {
@@ -1030,17 +1035,18 @@ fn gearbox(spec: &CarSpec, input: &CarInput, state: &mut CarState, dt: f32) -> (
     } else if state.gear < 0 && speed > -0.5 && input.throttle > 0.1 {
         state.gear = 1;
     }
+    let (shift_up, shift_down) = if input.calm { CALM_SHIFTS } else { (spec.shift_up_rpm, spec.shift_down_rpm) };
     if state.gear > 0 && state.shift_timer <= 0.0 {
         let top = spec.gears.len().max(1) as i32;
         let ratio = gear_ratio(spec, state.gear) * spec.final_drive;
         let rpm = speed / spec.wheel_radius * ratio * 60.0 / TAU;
-        if rpm > spec.shift_up_rpm && state.gear < top {
+        if rpm > shift_up && state.gear < top {
             state.gear += 1;
             state.shift_timer = spec.shift_time;
         } else if state.gear > 1 {
             let lower = gear_ratio(spec, state.gear - 1) * spec.final_drive;
             let rpm_lower = speed / spec.wheel_radius * lower * 60.0 / TAU;
-            if rpm < spec.shift_down_rpm && rpm_lower < spec.shift_up_rpm - 600.0 {
+            if rpm < shift_down && rpm_lower < shift_up - 600.0 {
                 state.gear -= 1;
                 state.shift_timer = spec.shift_time * 0.5;
             }

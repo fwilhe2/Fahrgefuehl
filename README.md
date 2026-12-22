@@ -48,7 +48,10 @@ The menu offers:
   count the kilometres you really drive, and the map shows where you are.
   No limit most of the way, but there is one in the cities, and cameras.
   Left and right in the menu choose the city to start from, or go on from
-  where you stopped; from Konstanz it goes north.
+  where you stopped; from Konstanz it goes north. For driving at ease
+  there is a **tempomat**: it keeps the speed you set, or the limit where
+  that is lower, and slows down before the sign. The brake makes it wait,
+  the throttle makes it go on. It does not brake for the cars ahead.
 
 In the stadium and the playground the car can jump, and dash in the air.
 
@@ -133,6 +136,8 @@ and run `cargo run` again.
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Next handling | H | D-pad right |
+| Tempomat on and off (autobahn) | X | D-pad left |
+| …its speed, 60 to 250 km/h | + / − (or Page up / down) | D-pad up / down |
 | Tuning panel / telemetry | F1 / F2 | |
 | Circuit / proving ground (Heimring) | T | |
 | Let the bot drive | B | |

@@ -112,11 +112,11 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn toggles(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut settings: ResMut<ViewSettings>) {
+fn toggles(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, game: Res<Game>, mut settings: ResMut<ViewSettings>) {
     if keys.just_pressed(KeyCode::KeyG) {
         settings.gizmos = !settings.gizmos;
     }
-    if keys.just_pressed(KeyCode::KeyV) || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadUp)) {
+    if keys.just_pressed(KeyCode::KeyV) || (game.mode != Mode::Autobahn && pads.iter().any(|p| p.just_pressed(GamepadButton::DPadUp))) {
         settings.ball = !settings.ball;
     }
     if keys.just_pressed(KeyCode::KeyC) {

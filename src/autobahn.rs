@@ -40,6 +40,7 @@ use crate::{
     shapes::{Shape, srgb},
     sights::{self, SIGHTS},
     sky::Mood,
+    tempomat::Tempomat,
     textures::{fbm, hash, noise},
     trees::{self, Growth},
 };
@@ -194,6 +195,13 @@ impl Road {
 
     fn local(&self, world: DVec3) -> Vec3 {
         (world - self.zero()).as_vec3()
+    }
+
+    /// How far along the boards a place is, m, and which way `heading` goes
+    /// there: 1 southwards.
+    pub fn course(&self, at: Vec3, heading: Vec3) -> (f64, f64) {
+        let (t, _) = locate(self.world(at));
+        (route::along(t), if heading.dot(forward(t).as_vec3()) < 0.0 { -1.0 } else { 1.0 })
     }
 
     /// The tunnel close by, if there is one: where it is dry in the rain.
@@ -1340,6 +1348,10 @@ impl Trip {
     }
 }
 
+/// When the bot has said what it wants of the car.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct BotDrives;
+
 pub struct AutobahnPlugin;
 
 impl Plugin for AutobahnPlugin {
@@ -1349,7 +1361,7 @@ impl Plugin for AutobahnPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    (bot, back_on_road).chain().after(crate::circuit::bot_drives).before(reset_cars),
+                    (bot, back_on_road).chain().in_set(BotDrives).after(crate::circuit::bot_drives).before(reset_cars),
                     (populate, traffic).chain().after(drive),
                 )
                     .run_if(resource_exists::<Road>),
@@ -1362,13 +1374,17 @@ impl Plugin for AutobahnPlugin {
 }
 
 /// A new road from where the menu says. `RACING_KM=94` starts there.
-fn open(mut commands: Commands, game: Option<Res<Game>>) {
+fn open(mut commands: Commands, game: Option<Res<Game>>, tempomat: Option<ResMut<Tempomat>>) {
     let set = std::env::var("RACING_KM").ok().and_then(|k| k.trim().parse().ok());
     let km = set.unwrap_or(game.map_or(0.0, |g| g.autobahn_from()));
     // From the southern end the way leads north.
     let way = if km >= route::length() { -1.0 } else { 1.0 };
     commands.insert_resource(Road::from_km(km, way));
     commands.insert_resource(Trip { way, ..default() });
+    // It doesn't drive off by itself.
+    if let Some(mut tempomat) = tempomat {
+        tempomat.resting = true;
+    }
     commands.spawn((Name::new("Where we are"), Here, Stays, OnMap(Color::srgb(1.0, 0.15, 0.1)), Transform::default()));
 }
 
@@ -1444,7 +1460,7 @@ fn dry_inside(road: Option<Res<Road>>, mood: Res<Mood>, grip: Option<ResMut<Road
 #[derive(Component)]
 struct Here;
 
-fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut here: Query<&mut Transform, With<Here>>) {
+fn notes(trip: Res<Trip>, tempomat: Res<Tempomat>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut here: Query<&mut Transform, With<Here>>) {
     if game.mode != Mode::Autobahn {
         return;
     }
@@ -1473,6 +1489,9 @@ fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut 
     ]);
     if let Some(limit) = route::limit(km) {
         lines.push(format!("limit {limit}"));
+    }
+    if tempomat.on {
+        lines.push(format!("tempomat {}{}", tempomat.kmh, if tempomat.resting { ", waits for the throttle" } else { "" }));
     }
     if trip.fines > 0 {
         lines.push(format!("fines {} €", trip.fines));
@@ -1919,6 +1938,37 @@ mod tests {
         // The boards beside the road and the trip agree.
         let boards = trip.was.unwrap() - route::along(0.0);
         assert!((trip.driven - boards).abs() < 20.0, "{} m driven, {boards} m by the boards", trip.driven);
+    }
+
+    /// With the tempomat the car keeps the speed set, and the limit's from
+    /// the sign on: over the free road into Hamburg and the tunnel's cutting.
+    #[test]
+    fn the_tempomat_keeps_the_speed() {
+        let (mut app, car) = app_from(false, Road::from_km(26.0, 1.0));
+        *app.world_mut().resource_mut::<Tempomat>() = Tempomat { on: true, kmh: 160, resting: false };
+        let (mut held, mut limited) = (0, 0);
+        for step in 0..(75.0 * PHYSICS_HZ) as usize {
+            app.update();
+            let world = app.world();
+            let (pos, rot) = (world.get::<Position>(car).unwrap().0, world.get::<Rotation>(car).unwrap().0);
+            let speed = world.get::<CarState>(car).unwrap().speed * 3.6;
+            let (t, _) = locate(world.resource::<Road>().world(pos));
+            let km = route::along(t) / 1000.0;
+            let most = route::limit(km).unwrap_or(160).min(160) as f32;
+            assert!(speed < most + 3.0, "{speed} km/h at km {km}, {most} allowed");
+            if step > 25 * PHYSICS_HZ as usize {
+                held += (speed > 157.0) as usize;
+                limited += (km > 28.0 && speed > 117.0) as usize;
+            }
+            // Somebody steers, down the empty hard shoulder.
+            let target = world.resource::<Road>().local(on_road(t + 12.0 + 0.2 * speed as f64, SHOULDER));
+            let steer = steer_to(&CarSpec::default(), speed / 3.6, pos, rot, target);
+            app.world_mut().get_mut::<CarInput>(car).unwrap().steer = steer;
+        }
+        let state = app.world().get::<CarState>(car).unwrap();
+        assert!(state.rpm < 4500.0, "{} rpm in gear {}, only to keep the speed", state.rpm, state.gear);
+        println!("held 160 for {} s, 120 for {} s", held / PHYSICS_HZ as usize, limited / PHYSICS_HZ as usize);
+        assert!(held > 8 * PHYSICS_HZ as usize && limited > 10 * PHYSICS_HZ as usize);
     }
 
     /// All the way: nothing sticks out of the road, and no climb a truck

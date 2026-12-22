@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, handling::Style, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tracks::TRACKS};
+use crate::{game::Game, handling::Style, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -49,11 +49,13 @@ struct Saved {
     /// Where on the autobahn one stopped, km.
     left_at: f64,
     style: Style,
+    /// The tempomat: whether it is on, and at how many km/h.
+    tempomat: (bool, u32),
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, style: Style::default() }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, style: Style::default(), tempomat: (false, 130) }
     }
 }
 
@@ -72,7 +74,7 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>) {
+fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>, mut tempomat: ResMut<Tempomat>) {
     let saved: Saved = std::fs::read_to_string(FILE).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
     // `RACING_QUALITY=low` for this run.
     graphics.quality = match std::env::var("RACING_QUALITY").as_deref() {
@@ -91,6 +93,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     // `RACING_HANDLING=loose` for this run.
     game.style = std::env::var("RACING_HANDLING").ok().and_then(|k| Style::named(&k)).unwrap_or(saved.style);
     game.from = if saved.left_at > 0.0 { route::stops().len() } else { 0 };
+    (tempomat.on, tempomat.kmh) = (saved.tempomat.0, saved.tempomat.1.clamp(Tempomat::SLOWEST, Tempomat::FASTEST));
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
@@ -109,7 +112,7 @@ fn scripted() -> bool {
     ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
-fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, mut last: Local<Option<Saved>>) {
+fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, mut last: Local<Option<Saved>>) {
     let now = Saved {
         quality: graphics.quality,
         fullscreen: graphics.fullscreen,
@@ -121,6 +124,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         track: TRACKS[game.track].key.into(),
         left_at: game.left_at,
         style: game.style,
+        tempomat: (tempomat.on, tempomat.kmh),
     };
     if last.is_none() {
         *last = Some(now);

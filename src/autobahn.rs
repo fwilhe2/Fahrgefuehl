@@ -1406,7 +1406,9 @@ fn surroundings(
         .iter()
         .map(|(tunnel, middle)| tunnel.long as f64 * PIECE / 2.0 - (t - middle).abs())
         .fold(f64::MIN, f64::max) as f32;
-    let light = full * (1.0 - 0.52 * smoothstep(-6.0, 45.0, inside));
+    // Its lamps are the same on a grey day, when the sky gives less.
+    let gone = if *mood == Mood::Rain { 0.15 } else { 0.52 };
+    let light = full * (1.0 - gone * smoothstep(-6.0, 45.0, inside));
     if (sky.intensity - light).abs() > 0.5 {
         sky.intensity = light;
     }

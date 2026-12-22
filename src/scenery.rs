@@ -301,7 +301,9 @@ fn woods(
         materials.add(StandardMaterial {
             base_color_texture: Some(images.add(image)),
             perceptual_roughness: 0.8,
-            reflectance: 0.25,
+            // No sheen: against the sun it glances off the wrong side of the
+            // leaves and turns whole trees white.
+            reflectance: 0.0,
             // Light from behind shines through the leaves.
             diffuse_transmission: 0.25,
             alpha_mode: AlphaMode::Mask(0.5),

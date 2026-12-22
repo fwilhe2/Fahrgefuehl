@@ -26,6 +26,7 @@ use crate::{
     car::{CarInput, CarSpec, CarState, Layer, Meadow, drive, reset_cars},
     circuit::steer_to,
     controls::{Bot, Player},
+    country::{self, Country, Growing, country},
     game::{Banner, Game, Mode},
     hud::{Notes, OnMap},
     juice,
@@ -34,7 +35,7 @@ use crate::{
     level::{self, Build, Level, Part},
     particles::{self, Stays},
     roadside::{self, Shines},
-    route::{self, HILLS, aside, forward, height, slant},
+    route::{self, aside, forward, height, slant, swell},
     scenery,
     shapes::{Shape, srgb},
     textures::{fbm, hash, noise},
@@ -83,15 +84,19 @@ fn land(t: f64, u: f32) -> (f64, f32) {
     let x = aside(t) + u as f64 * s;
     let across = height(t + (u as f64).clamp(-150.0, 150.0) * slant / s) as f32;
     let d = u.abs();
-    let (_, long, phase) = HILLS[2];
-    let slow = (HILLS[2].0 * (t / long + phase).sin()) as f32;
+    let c = lie(t);
     let p = Vec2::new(x as f32, -t as f32);
     let rolling = fbm(p.x / 330.0, p.y / 330.0, 0, 3, 41);
     let ridge = 1.0 - (2.0 * fbm(p.x / 1300.0 + 9.0, p.y / 1300.0, 0, 4, 77) - 1.0).abs();
-    let wild = slow + 52.0 * (rolling - 0.42) + 210.0 * smoothstep(500.0, 1800.0, d) * ridge.powi(3);
+    let wild = swell(t) as f32 + c.rolling * (rolling - 0.42) + c.ridge * smoothstep(500.0, 1800.0, d) * ridge.powi(3);
     // Just under the asphalt, a shallow ditch, then away into the country.
     let side = across - 0.35 - 0.9 * smoothstep(17.5, 23.0, d) + 0.8 * smoothstep(25.0, 34.0, d);
     (x, side + (wild - side) * smoothstep(32.0, 260.0, d))
+}
+
+/// The land's character `t` along.
+fn lie(t: f64) -> Country {
+    country(route::along(t) / 1000.0)
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -233,13 +238,18 @@ fn plan(k: i64) -> Plan {
 
     // The land, in rows of ever wider cells to both sides.
     const FIELDS: usize = 16;
-    const COLUMNS: [f32; 16] = [15.6, 17.5, 20.0, 23.5, 28.0, 36.0, 50.0, 72.0, 105.0, 150.0, 215.0, 310.0, 450.0, 660.0, 980.0, 1500.0];
+    const COLUMNS: [f32; 27] = [
+        15.6, 17.5, 20.0, 23.5, 28.0, 36.0, 50.0, 66.0, 84.0, 105.0, 128.0, 152.0, 180.0, 215.0, 255.0, 310.0, 380.0, 460.0, 560.0, 680.0, 820.0, 1000.0, 1220.0, 1500.0, 2200.0, 3200.0, 4800.0,
+    ];
+    /// So many of them can be driven on.
+    const NEAR: u32 = 18;
+    let mut solid_land: Vec<[u32; 3]> = Vec::new();
     let mut ground = Shape::default();
-    let (dry, green, dark) = (srgb(0.55, 0.52, 0.33), srgb(0.38, 0.44, 0.22), srgb(0.21, 0.27, 0.15));
     for side in [-1.0f32, 1.0] {
         let first = ground.positions.len() as u32;
         for row in 0..=FIELDS {
             let t = from + PIECE * row as f64 / FIELDS as f64;
+            let c = lie(t);
             for u in COLUMNS {
                 let (x, y) = land(t, side * u);
                 // The slope, from neighbours: the same seen from either piece.
@@ -250,9 +260,7 @@ fn plan(k: i64) -> Plan {
                 let f = Vec3::new((next.0 - x) as f32, next.1 - y, 0.0);
                 let normal = (f.cross(e) * side).normalize_or(Vec3::Y);
                 let p = Vec2::new(x as f32, -t as f32);
-                let (crop, much) = scenery::field(p, (u - 20.0).max(0.0));
-                let shade = 0.75 * smoothstep(0.5, 0.62, scenery::wood(p)) * smoothstep(24.0, 40.0, u);
-                let color = dry.lerp(green, smoothstep(0.25, 0.65, scenery::lush(p))).lerp(crop, much).lerp(dark, shade);
+                let color = soil(&c, p, u);
                 let q = local(DVec3::new(x, y as f64, -t));
                 ground.vertex(q, normal, color, q.xz() / 8.0);
             }
@@ -263,8 +271,12 @@ fn plan(k: i64) -> Plan {
                 let i = first + row * w + c;
                 let j = i + w;
                 let quad = [[i, i + 1, j], [i + 1, j + 1, j]];
-                for [a, b, c] in quad {
-                    ground.indices.extend(if side > 0.0 { [a, b, c] } else { [a, c, b] });
+                for [x, y, z] in quad {
+                    let face = if side > 0.0 { [x, y, z] } else { [x, z, y] };
+                    ground.indices.extend(face);
+                    if c < NEAR {
+                        solid_land.push(face);
+                    }
                 }
             }
         }
@@ -336,29 +348,33 @@ fn plan(k: i64) -> Plan {
         }
     }
 
-    furnish(k, from, &road, &r, &mut things);
+    let here = lie(from + PIECE / 2.0);
+    furnish(k, from, &here, &road, &r, &mut things);
 
     // Woods and single trees, by cells of the world: near ones close
     // together, far ones loosely.
     let mut trees = Growth::default();
     let mut trunks = Vec::new();
-    for (side, low, high, near) in [(13.0f64, 25.0f32, 230.0f32, true), (34.0, 230.0, 900.0, false)] {
+    for (side, low, high, near) in [(13.0f64, 25.0f32, 230.0f32, true), (34.0, 230.0, 1300.0, false)] {
         let (j0, j1) = ((from / side).ceil() as i64, ((from + PIECE) / side).ceil() as i64);
         for j in j0..j1 {
             let middle = aside(j as f64 * side);
             let reach = high as f64 * 1.2;
+            let c = lie(j as f64 * side);
             for i in ((middle - reach) / side) as i64..((middle + reach) / side) as i64 {
                 let (a, b) = (i as i32, j as i32);
                 let r = |n: u32| hash(a, b, 700 + n + 50 * near as u32);
                 let (x, t) = ((i as f64 + 0.8 * r(0) as f64) * side, (j as f64 + 0.8 * r(1) as f64) * side);
-                let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
                 let p = Vec2::new(x as f32, -t as f32);
-                let here = if scenery::wood(p) > 0.54 { r(2) < 0.8 } else { r(2) < 0.03 };
-                if !here || !(low..high).contains(&u.abs()) || clearing(k, u) {
+                if r(2) > if scenery::wood(p) > c.wood { 0.85 } else { 0.03 } {
+                    continue;
+                }
+                let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
+                if !(low..high).contains(&u.abs()) || clearing(k, u, &here) {
                     continue;
                 }
                 let at = local(DVec3::new(x, land(t, u).1 as f64 - 0.1, -t));
-                let fir = noise(p.x / 120.0, p.y / 120.0, 0, 55) > 0.55 + 0.2 * (r(3) - 0.5);
+                let fir = 0.5 + 1.6 * (noise(p.x / 120.0, p.y / 120.0, 0, 55) - 0.5) + 0.3 * (r(3) - 0.5) < c.fir;
                 let tall = if fir { 9.0 + 9.0 * r(4) } else { 8.0 + 6.5 * r(4) };
                 trees::tree(&mut trees, at, tall, fir, (hash(a, b, 777) * 60_000.0) as u32, u.abs() < 36.0, 2);
                 if u.abs() < 90.0 {
@@ -367,9 +383,10 @@ fn plan(k: i64) -> Plan {
             }
         }
     }
+    farm(k, from, &here, &local, &mut things, &mut trees);
 
     let mut turbines = Vec::new();
-    if k.rem_euclid(5) == 2 {
+    if k.rem_euclid(5) == 2 && r(25) < here.turbines {
         for n in 0..3 {
             let u = (420.0 + 260.0 * r(20 + n)) * if r(23) > 0.5 { 1.0 } else { -1.0 };
             let t = from + PIECE * (n as f64 + 0.5) / 3.0;
@@ -382,7 +399,6 @@ fn plan(k: i64) -> Plan {
     }
 
     let points = |shape: &Shape| shape.positions.iter().map(|p| Vec3::from_array(*p)).collect::<Vec<_>>();
-    let triangles = |shape: &Shape| shape.indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect::<Vec<_>>();
     // What is driven on: the two edges are enough, it is level across.
     let deck: Vec<Vec3> = (0..=ROWS).flat_map(|row| [road(at(row), -EDGE - 1.0, 0.0), road(at(row), EDGE + 1.0, 0.0)]).collect();
     let deck_faces = (0..ROWS as u32).flat_map(|i| [[2 * i, 2 * i + 1, 2 * i + 2], [2 * i + 1, 2 * i + 3, 2 * i + 2]]).collect();
@@ -390,7 +406,7 @@ fn plan(k: i64) -> Plan {
         anchor,
         solid: Collider::trimesh(deck, deck_faces),
         rails: Collider::trimesh_with_config(corners, faces, TrimeshFlags::FIX_INTERNAL_EDGES),
-        ground: Collider::trimesh(points(&ground), triangles(&ground)),
+        ground: Collider::trimesh(points(&ground), solid_land),
         asphalt,
         paint,
         land: ground,
@@ -401,20 +417,110 @@ fn plan(k: i64) -> Plan {
     }
 }
 
+/// The colour of the ground: woods, fields, heath, or grass.
+fn soil(c: &Country, p: Vec2, u: f32) -> Vec3 {
+    let grass = c.dry.lerp(c.green, smoothstep(0.25, 0.65, scenery::lush(p)));
+    let (a, b, edge) = scenery::plot(p);
+    let much = c.fields * smoothstep(20.0, 34.0, u) * (1.0 - smoothstep(1500.0, 2600.0, u)) * smoothstep(0.0, 0.03, edge);
+    // Pasture stays grass; between vines the earth shows.
+    let crop = match c.growing(b) {
+        Growing::Corn => c.crop(a, b),
+        Growing::Vines => srgb(0.50, 0.47, 0.30),
+        Growing::Fruit | Growing::Cows => c.green * (0.95 + 0.2 * a),
+    };
+    let heath = c.heather * smoothstep(0.42, 0.56, noise(p.x / 47.0, p.y / 47.0, 0, 88)) * smoothstep(19.0, 26.0, u);
+    let bloom = srgb(0.56, 0.33, 0.52).lerp(srgb(0.44, 0.28, 0.36), noise(p.x / 9.0, p.y / 9.0, 0, 89));
+    let shade = smoothstep(c.wood - 0.03, c.wood + 0.06, scenery::wood(p)) * smoothstep(24.0, 40.0, u);
+    grass.lerp(bloom, 0.85 * heath).lerp(crop, much).lerp(c.dark, 0.85 * shade)
+}
+
+/// What stands on the fields near the road: hedges, vines, fruit trees,
+/// cows, bales.
+fn farm(k: i64, from: f64, c: &Country, local: &dyn Fn(DVec3) -> Vec3, things: &mut Shape, trees: &mut Growth) {
+    const SIDE: f64 = 7.0;
+    // Where a point of the land's grid is, and what grows there.
+    let find = |i: i64, j: i64, dx: f64, dz: f64| {
+        let (x, t) = ((i as f64 + dx) * SIDE, (j as f64 + dz) * SIDE);
+        let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
+        (x, t, u)
+    };
+    let place = |x: f64, t: f64, u: f32| local(DVec3::new(x, land(t, u).1 as f64, -t));
+    let (j0, j1) = ((from / SIDE).ceil() as i64, ((from + PIECE) / SIDE).ceil() as i64);
+    for j in j0..j1 {
+        let middle = aside(j as f64 * SIDE);
+        for i in ((middle - 330.0) / SIDE) as i64..((middle + 330.0) / SIDE) as i64 {
+            let r = |n: u32| hash(i as i32, j as i32, 900 + n);
+            let (x, t, u) = find(i, j, 0.0, 0.0);
+            if !(30.0..260.0).contains(&u.abs()) || clearing(k, u, c) {
+                continue;
+            }
+            let p = Vec2::new(x as f32, -t as f32);
+            if scenery::wood(p) > c.wood {
+                continue;
+            }
+            let (_, b, edge) = scenery::plot(p);
+            let seed = (r(9) * 60_000.0) as u32;
+            if edge < 0.045 {
+                if r(0) < 0.85 * c.hedges {
+                    let (x, t, u) = find(i, j, 0.5 * r(1) as f64, 0.5 * r(2) as f64);
+                    let tall = if r(3) > 0.93 { 9.0 } else { 3.0 + 2.2 * r(4) };
+                    trees::tree(trees, place(x, t, u) - Vec3::Y * 0.3 * tall, tall * 1.3, false, seed, false, 2);
+                }
+                continue;
+            }
+            if r(5) > c.fields + 0.15 {
+                continue;
+            }
+            match c.growing(b) {
+                // Three rows of vines to a cell, across to the road.
+                Growing::Vines if u.abs() < 190.0 => {
+                    for row in 0..3 {
+                        let dz = row as f64 / 3.0;
+                        let (a, b) = (find(i, j, 0.0, dz), find(i, j, 0.93, dz));
+                        country::vine(things, place(a.0, a.1, a.2), place(b.0, b.1, b.2), 0.85 + 0.3 * r(6 + row));
+                    }
+                }
+                Growing::Fruit => trees::tree(trees, place(x, t, u) - Vec3::Y * 0.8, 5.0 + r(6), false, seed, false, 2),
+                Growing::Cows if r(6) < 0.05 && u.abs() < 150.0 => {
+                    let (x, t, u) = find(i, j, r(7) as f64, r(8) as f64);
+                    country::cow(things, Transform::from_translation(place(x, t, u)).with_rotation(country::any(r(1))), seed);
+                }
+                Growing::Corn if r(6) < 0.03 && b > 0.55 && u.abs() < 150.0 => country::bale(things, place(x, t, u), 3.0 * b),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Where a power line's pylon of piece `k` stands, if a line runs there: in
+/// the world, and how it is turned.
+fn pylon(k: i64) -> Option<(DVec3, Quat)> {
+    let line = k.div_euclid(26);
+    if hash(line as i32, 0, 505) > 0.6 || lie(k as f64 * PIECE).town > 0.6 {
+        return None;
+    }
+    let u = (130.0 + 90.0 * hash(line as i32, 1, 505)) * if hash(line as i32, 2, 505) > 0.5 { 1.0 } else { -1.0 };
+    let t = (k as f64 + 0.5) * PIECE;
+    let (x, y) = land(t, u);
+    Some((DVec3::new(x, y as f64, -t), Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation))
+}
+
 /// Where a village stands: which side, if any.
-fn village(k: i64) -> Option<f32> {
-    (k.rem_euclid(11) == 6).then(|| if hash(1, k as i32, 502) > 0.5 { 1.0 } else { -1.0 })
+fn village(k: i64, c: &Country) -> Option<f32> {
+    (k.rem_euclid(5) == 3 && hash(3, k as i32, 502) < c.villages).then(|| if hash(1, k as i32, 502) > 0.5 { 1.0 } else { -1.0 })
 }
 
 /// Nothing grows here.
-fn clearing(k: i64, u: f32) -> bool {
+fn clearing(k: i64, u: f32, c: &Country) -> bool {
     let bridge = k.rem_euclid(9) == 4 && u.abs() < 80.0;
-    bridge || village(k).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
+    // Among a city's blocks there are few trees.
+    let built = c.town > 0.3 && (40.0..420.0).contains(&u.abs()) && hash((u * 3.0) as i32, k as i32, 506) < c.town;
+    bridge || built || village(k, c).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
 }
 
 /// Signs, bridges, noise walls, villages: what piece `k` has beside and
 /// over it.
-fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
+fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
     let (white, blue, black, steel, concrete) = (srgb(0.93, 0.93, 0.91), srgb(0.02, 0.16, 0.52), srgb(0.03, 0.03, 0.035), srgb(0.50, 0.53, 0.56), srgb(0.66, 0.65, 0.62));
     // Facing the traffic that goes `way` along the road.
     let facing = |t: f64, u: f32, y: f32, way: f32| {
@@ -469,12 +575,12 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
             }
         }
         // Walls against the noise, by the woods' edge.
-        if (9..=11).contains(&k.rem_euclid(23)) && way > 0.0 {
+        if ((9..=11).contains(&k.rem_euclid(23)) && way > 0.0) || (c.town > 0.5 && (k + 2 * (way > 0.0) as i64).rem_euclid(7) < 4) {
             for n in 0..64 {
                 let t = from + 4.0 * n as f64 + 2.0;
                 let color = if (n / 2) % 4 == 0 { srgb(0.62, 0.66, 0.60) } else { srgb(0.30, 0.42, 0.33) };
-                things.cuboid(facing(t, 21.0, 1.6, way), Vec3::new(0.18, 4.6, 4.02), color);
-                things.cuboid(facing(t - 2.0, 21.0, 1.7, way), Vec3::new(0.32, 4.9, 0.25), steel);
+                things.cuboid(facing(t, way * 21.0, 1.6, way), Vec3::new(0.18, 4.6, 4.02), color);
+                things.cuboid(facing(t - 2.0, way * 21.0, 1.7, way), Vec3::new(0.32, 4.9, 0.25), steel);
             }
         }
     }
@@ -494,6 +600,55 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
             things.cuboid(at * Transform::from_xyz(0.0, 3.4, -0.01), Vec3::new(wide, 2.0, 0.10), white);
             things.cuboid(at * Transform::from_xyz(0.0, 3.4, 0.02), Vec3::new(wide - 0.14, 1.86, 0.10), blue);
             things.text(at * Transform::from_xyz(0.0, 3.4, 0.085), city.name, 1.1, white);
+        }
+    }
+    // The brown signs: what country this is.
+    for (n, region) in country::REGIONS.iter().enumerate() {
+        for way in [1.0f32, -1.0] {
+            // Seen on the way into it, which from the south is its far end.
+            let border = if way > 0.0 { region.from.max(1.0) } else { country::REGIONS.get(n + 1).map_or(route::length() + 1.0, |r| r.from) };
+            let s = (border + 0.3 * way as f64) * 1000.0;
+            if !(route::along(from)..route::along(from + PIECE)).contains(&s) {
+                continue;
+            }
+            let (brown, wide) = (srgb(0.36, 0.20, 0.10), letters::width(region.name, 0.85) + 1.6);
+            let at = facing(route::at(s), way * (20.5 + wide / 2.0), 0.0, way);
+            for side in [-1.0f32, 1.0] {
+                things.cuboid(at * Transform::from_xyz(side * wide * 0.38, 1.6, -0.15), Vec3::new(0.18, 5.4, 0.18), steel);
+            }
+            things.cuboid(at * Transform::from_xyz(0.0, 3.5, -0.05), Vec3::new(wide, 2.7, 0.10), steel);
+            things.cuboid(at * Transform::from_xyz(0.0, 3.5, 0.0), Vec3::new(wide, 2.7, 0.10), white);
+            things.cuboid(at * Transform::from_xyz(0.0, 3.5, 0.03), Vec3::new(wide - 0.18, 2.52, 0.10), brown);
+            things.text(at * Transform::from_xyz(0.0, 3.0, 0.095), region.name, 0.85, white);
+            // Hills over the name, as such signs have.
+            for h in 0..5 {
+                let (x, high) = ((h as f32 - 2.0) * wide * 0.15, 0.25 + 0.5 * hash(h, n as i32, 507));
+                things.cuboid(at * Transform::from_xyz(x, 3.85 + high / 2.0, 0.085), Vec3::new(wide * 0.16, high, 0.02), white);
+            }
+        }
+    }
+    // A city's blocks, higher the further back.
+    if c.town > 0.05 {
+        for n in 0..84 {
+            let h = |s: u32| hash(n, k as i32, 520 + s);
+            let (row, side) = (n % 7, if (n / 7) % 2 == 0 { 1.0f32 } else { -1.0 });
+            let u = side * ([52.0, 84.0, 122.0, 170.0, 230.0, 300.0, 390.0][row as usize] + 10.0 * h(0));
+            if h(1) > 0.8 * c.town || (k.rem_euclid(9) == 4 && u.abs() < 90.0) {
+                continue;
+            }
+            let t = from + PIECE * ((n / 14) as f64 + 0.15 + 0.7 * h(2) as f64) / 6.0;
+            let (x, y) = land(t, u);
+            let at = road(t, 0.0, 0.0) + Vec3::new((x - aside(t)) as f32, y - height(t) as f32, 0.0);
+            let turn = Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+            let high = 8.0 + 14.0 * h(3) + if h(4) > 0.86 { 8.0 * row as f32 } else { 0.0 };
+            country::block(things, Transform::from_translation(at).with_rotation(turn), Vec3::new(12.0 + 8.0 * h(5), high, 14.0 + 16.0 * h(6)), c.brick, 9000 + n as u32 + (k as u32).wrapping_mul(97));
+        }
+    }
+    if let Some((foot, turn)) = pylon(k) {
+        let off = |world: DVec3| road(from, 0.0, 0.0) + (world - on_road(from, 0.0)).as_vec3();
+        country::pylon(things, off(foot), turn);
+        if let Some((next, _)) = pylon(k + 1).filter(|_| (k + 1).rem_euclid(26) != 0) {
+            country::wires(things, off(foot), off(next), turn);
         }
     }
     // A bridge across, with a van on it as often as not.
@@ -517,7 +672,7 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
             vehicle(things, put(-30.0 + 60.0 * r(3), 7.55, 2.2) * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)), Kind::Van, white);
         }
     }
-    if let Some(side) = village(k) {
+    if let Some(side) = village(k, c) {
         for n in 0..15 {
             let (a, b) = (hash(n, k as i32, 503), hash(n, k as i32, 504));
             let (t, u) = (from + 20.0 + 215.0 * ((n % 5) as f64 + 0.6 * a as f64) / 5.0, side * (140.0 + 48.0 * (n / 5) as f32 + 18.0 * b));
@@ -527,7 +682,7 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
             if n == 7 {
                 landmarks::church(things, at);
             } else {
-                landmarks::house(things, at, Vec3::new(9.0 + 5.0 * a, if b > 0.35 { 5.4 } else { 2.9 }, 7.5 + 1.5 * b), 5000 + n as u32 + (k as u32).wrapping_mul(16));
+                c.house(things, at, Vec3::new(9.0 + 5.0 * a, if b > 0.35 { 5.4 } else { 2.9 }, 7.5 + 1.5 * b), 5000 + n as u32 + (k as u32).wrapping_mul(16));
             }
         }
     }
@@ -915,6 +1070,7 @@ fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut 
     if let Some(city) = route::next(km, trip.way).first() {
         lines.push(format!("{}  {:.1} km", city.name, (city.km - km).abs()));
     }
+    lines.push(country::REGIONS[country::region(km)].name.into());
     lines.extend([
         format!("driven  {:.1} km   {}", trip.driven / 1000.0, clock(trip.time)),
         format!("average {:.0}, top {:.0} km/h", trip.driven as f32 / trip.time.max(1.0) * 3.6, trip.fastest * 3.6),
@@ -1041,6 +1197,10 @@ fn traffic(
     }
     let now = route::along(my_t);
     if let (Some(was), Some(banner)) = (trip.was, &mut banner) {
+        let (before, land) = (country::region(was / 1000.0), country::region(now / 1000.0));
+        if before != land {
+            banner.say(country::REGIONS[land].name, Color::srgb(0.95, 0.80, 0.55), 3.0);
+        }
         let passed = |km: f64| (was - km * 1000.0) * (now - km * 1000.0) < 0.0;
         if let Some(city) = route::stops().iter().find(|s| passed(s.km)) {
             let end = if trip.way > 0.0 { route::length() } else { 0.0 };

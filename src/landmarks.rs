@@ -41,6 +41,11 @@ pub fn house(shape: &mut Shape, at: Transform, size: Vec3, seed: u32) {
     let r = |k: i32| hash(k, 3, seed);
     let wall = srgb(0.93, 0.90, 0.83).lerp([srgb(0.88, 0.74, 0.55), srgb(0.82, 0.84, 0.84), srgb(0.90, 0.82, 0.66)][(r(0) * 2.99) as usize], r(1));
     let roof = srgb(0.52, 0.21, 0.14).lerp(srgb(0.36, 0.22, 0.18), r(2));
+    house_of(shape, at, size, wall, roof);
+}
+
+/// The same with a wall and a roof of these colours.
+pub fn house_of(shape: &mut Shape, at: Transform, size: Vec3, wall: Vec3, roof: Vec3) {
     let (w, h, d) = (size.x, size.y, size.z);
     shape.cuboid(at * Transform::from_xyz(0.0, h / 2.0 - 1.0, 0.0), Vec3::new(w, h + 2.0, d), wall);
     let top = h + d * 0.42;

@@ -133,23 +133,57 @@ pub fn map_image(place: impl Fn(Vec2) -> Vec2) -> Image {
 /// Bends and hills: how wide each wave swings and how long it is (over 2π), m,
 /// and where it starts. Added up they never quite repeat.
 const BENDS: [(f64, f64, f64); 3] = [(230.0, 910.0, 0.3), (85.0, 430.0, 1.1), (600.0, 5300.0, 2.0)];
-pub const HILLS: [(f64, f64, f64); 3] = [(15.0, 720.0, 0.4), (6.0, 310.0, 2.2), (26.0, 4100.0, 5.0)];
+const HILLS: [(f64, f64, f64); 3] = [(15.0, 720.0, 0.4), (6.0, 310.0, 2.2), (26.0, 4100.0, 5.0)];
 
-fn waves(waves: &[(f64, f64, f64)], t: f64) -> f64 {
-    waves.iter().map(|(high, long, phase)| high * (t / long + phase).sin()).sum()
+/// How much the road winds, climbs, and goes along with the wide swells of
+/// the land: from `t` in km on, blending into the next.
+const SWINGS: [(f64, [f64; 3]); 13] = [
+    (0.0, [0.60, 0.30, 0.20]),
+    (28.0, [0.55, 0.10, 0.10]),
+    (38.0, [0.60, 0.35, 0.25]),
+    (52.0, [0.45, 0.15, 0.15]),
+    (66.0, [0.85, 0.75, 0.80]),
+    (86.0, [1.15, 1.25, 1.60]),
+    (101.0, [1.05, 1.15, 1.60]),
+    (118.0, [0.90, 0.90, 1.20]),
+    (137.0, [0.80, 0.75, 0.90]),
+    (150.0, [0.90, 0.95, 1.10]),
+    (163.0, [1.00, 1.05, 1.50]),
+    (180.0, [0.80, 0.50, 0.60]),
+    (190.0, [0.60, 0.12, 0.10]),
+];
+
+fn swing(t: f64) -> [f64; 3] {
+    let km = t / 1000.0;
+    let i = SWINGS.partition_point(|s| s.0 <= km).max(1) - 1;
+    // Over the first four kilometres after its mark.
+    let (now, before) = (SWINGS[i].1, SWINGS[i.max(1) - 1].1);
+    let f = ((km - SWINGS[i].0) / 4.0).clamp(0.0, 1.0);
+    let f = f * f * (3.0 - 2.0 * f);
+    std::array::from_fn(|k| before[k] + (now[k] - before[k]) * f)
+}
+
+fn wave((high, long, phase): (f64, f64, f64), t: f64) -> f64 {
+    high * (t / long + phase).sin()
 }
 
 /// How far aside the road is `t` metres along (the world's −z).
 pub fn aside(t: f64) -> f64 {
-    waves(&BENDS, t)
+    swing(t)[0] * BENDS.iter().map(|w| wave(*w, t)).sum::<f64>()
 }
 
 pub fn slant(t: f64) -> f64 {
-    BENDS.iter().map(|(high, long, phase)| high / long * (t / long + phase).cos()).sum()
+    aside(t + 0.5) - aside(t - 0.5)
 }
 
 pub fn height(t: f64) -> f64 {
-    waves(&HILLS, t)
+    let [_, near, wide] = swing(t);
+    near * (wave(HILLS[0], t) + wave(HILLS[1], t)) + wide * wave(HILLS[2], t)
+}
+
+/// The wide swells alone, which the country shares with the road.
+pub fn swell(t: f64) -> f64 {
+    swing(t)[2] * wave(HILLS[2], t)
 }
 
 /// Along the road, level.

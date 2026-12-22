@@ -136,13 +136,14 @@ pub fn lush(p: Vec2) -> f32 {
     0.65 * noise(p.x / 90.0, p.y / 90.0, 0, 3) + 0.35 * noise(p.x / 31.0, p.y / 31.0, 0, 4)
 }
 
-/// Farmland away from the circuit: each field its own colour, edges where
-/// a wobbly grid's cells meet. How much of that colour there is, too.
-pub fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
+/// Farmland: which field of a wobbly grid a place lies in. Two numbers of
+/// that field, 0 to 1, and how far its edge is, in fields.
+pub fn plot(p: Vec2) -> (f32, f32, f32) {
     const SIDE: f32 = 190.0;
     let q = Vec2::from_angle(0.35).rotate(p) / SIDE;
     let home = q.floor();
     let mut near = (f32::MAX, IVec2::ZERO);
+    let mut next = f32::MAX;
     for dy in -1..=1 {
         for dx in -1..=1 {
             let cell = home + Vec2::new(dx as f32, dy as f32);
@@ -152,13 +153,22 @@ pub fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
             let d = (q - middle).abs();
             let far = if hash(x, y, 33) > 0.5 { d.x.max(d.y * 0.8) } else { d.y.max(d.x * 0.8) };
             if far < near.0 {
+                next = near.0;
                 near = (far, IVec2::new(x, y));
+            } else {
+                next = next.min(far);
             }
         }
     }
-    let r = hash(near.1.x, near.1.y, 34);
+    (hash(near.1.x, near.1.y, 34), hash(near.1.x, near.1.y, 35), next - near.0)
+}
+
+/// Farmland away from the circuit: each field its own colour. How much of
+/// that colour there is, too.
+pub fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
+    let (r, s, _) = plot(p);
     let colors = [srgb(0.76, 0.66, 0.34), srgb(0.50, 0.40, 0.28), srgb(0.42, 0.52, 0.20), srgb(0.60, 0.58, 0.26), srgb(0.34, 0.44, 0.22)];
-    let color = colors[(r * 4.99) as usize] * (0.9 + 0.2 * hash(near.1.x, near.1.y, 35));
+    let color = colors[(r * 4.99) as usize] * (0.9 + 0.2 * s);
     // Up on the hills it is meadow again.
     (color, 0.85 * smoothstep(40.0, 130.0, from_flat) * (1.0 - smoothstep(1000.0, 1900.0, from_flat)))
 }

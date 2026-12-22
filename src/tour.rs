@@ -179,6 +179,7 @@ impl Plugin for KeysPlugin {
                 "KeyC" => KeyCode::KeyC,
                 "KeyQ" => KeyCode::KeyQ,
                 "KeyB" => KeyCode::KeyB,
+                "KeyH" => KeyCode::KeyH,
                 "KeyF" => KeyCode::KeyF,
                 "KeyV" => KeyCode::KeyV,
                 _ => {

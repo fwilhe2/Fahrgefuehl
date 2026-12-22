@@ -11,6 +11,7 @@ mod circuit;
 mod controls;
 mod country;
 mod game;
+mod handling;
 mod hud;
 mod juice;
 mod landmarks;
@@ -83,6 +84,11 @@ impl Plugin for SimPlugin {
 /// The car's spec: the preset named on the command line, else
 /// `presets/sports.ron` (written from the defaults if missing).
 fn starting_spec(arg: Option<&str>) -> CarSpec {
+    let style = std::env::var("RACING_HANDLING").ok().and_then(|k| handling::Style::named(&k)).unwrap_or_default();
+    style.of(&base_spec(arg))
+}
+
+fn base_spec(arg: Option<&str>) -> CarSpec {
     let default_path = Path::new(tuning::PRESET_DIR).join("sports.ron");
     if !default_path.exists() {
         let _ = std::fs::create_dir_all(tuning::PRESET_DIR);
@@ -145,7 +151,7 @@ fn main() {
         bench::run(starting_spec(args.get(1).map(String::as_str)));
         return;
     }
-    let spec = starting_spec(args.first().map(String::as_str));
+    let spec = base_spec(args.first().map(String::as_str));
     // On the circuit's grid; `RACING_START=-110,-20` starts somewhere
     // else, here before the jump.
     let start = std::env::var("RACING_START")
@@ -192,7 +198,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
+    .add_plugins((handling::HandlingPlugin { base: spec.clone() }, roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
     .add_systems(Startup, move |mut commands: Commands| {
         commands.spawn((car_bundle(spec.clone(), start), Player, LapTimer::default()));
     })

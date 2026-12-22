@@ -52,6 +52,20 @@ The menu offers:
 
 In the stadium and the playground the car can jump, and dash in the air.
 
+**Handling**: the same car can drive four ways. `H` (or right on the
+gamepad's cross) goes to the next one at any moment, so two of them can be
+compared in the same bend; it is in the menu and the pause, too.
+
+| | |
+|---|---|
+| Balanced | grips well, slides when asked |
+| On rails | goes where you point it, never slides by itself |
+| Loose | the tail comes round easily, made for drifting |
+| Heavy | close to a real car: weight, roll, brake early |
+
+Each has its own best laps. The numbers are in `src/handling.rs`, on top of
+the preset the game was started with.
+
 There are five circuits:
 
 | | |
@@ -118,6 +132,7 @@ and run `cargo run` again.
 | Ball camera on and off (stadium) | V | D-pad up |
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
+| Next handling | H | D-pad right |
 | Tuning panel / telemetry | F1 / F2 | |
 | Circuit / proving ground (Heimring) | T | |
 | Let the bot drive | B | |
@@ -200,7 +215,8 @@ RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0
 Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
 a picture of each and prints what it costs the GPU. `RACING_KM=94`
-starts that far down the autobahn. `RACING_MODE=race`
+starts that far down the autobahn, `RACING_HANDLING=loose` with another
+handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
 circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`

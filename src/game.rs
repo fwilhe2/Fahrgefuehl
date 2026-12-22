@@ -8,6 +8,7 @@ use crate::{
     bodywork::Livery,
     circuit::{Circuit, clock},
     controls::{Bot, Controls, Player},
+    handling::Style,
     hud::{UI_DIM, UI_PANEL, UI_RED},
     letters,
     level::{self, Level},
@@ -46,7 +47,7 @@ impl Mode {
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct Game {
     pub mode: Mode,
     pub paused: bool,
@@ -58,6 +59,8 @@ pub struct Game {
     pub from: usize,
     /// Where one stopped, km from Flensburg.
     pub left_at: f64,
+    /// How the car handles.
+    pub style: Style,
     /// Over the results, where they are not a race's.
     pub headline: String,
     /// The race's result is up.
@@ -119,7 +122,7 @@ impl Plugin for GamePlugin {
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
-        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, headline: String::new(), results: false })
+        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: Style::default(), headline: String::new(), results: false })
             .insert_resource(Wanted(Some(first)))
             .init_resource::<Banner>()
             .init_resource::<Menu>()
@@ -216,6 +219,7 @@ enum Item {
     Autobahn,
     Rivals,
     Laps,
+    Handling,
     Paint,
     Light,
     Graphics,
@@ -227,8 +231,8 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
-const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
 /// The menu that is up, if any.
@@ -259,6 +263,7 @@ impl Item {
             },
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
+            Item::Handling => format!("Handling  < {} >", game.style.name()),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
             Item::Light => format!("Light     < {mood:?} >"),
             Item::Graphics => format!("Graphics  < {:?} >", graphics.quality),
@@ -356,6 +361,7 @@ fn choose(
             game.from = (game.from as i32 + step).rem_euclid(n) as usize;
         }
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
+        Item::Handling if step != 0 => game.style = game.style.step(step),
         Item::Paint if step != 0 => {
             game.paint = (game.paint as i32 + step).rem_euclid(PAINTS.len() as i32) as usize;
             for car in &player {
@@ -452,7 +458,7 @@ fn show(
                 root.spawn((Node { width: px(560), height: px(5), margin: UiRect::bottom(px(18)), ..default() }, BackgroundColor(UI_RED)));
             }
             root.spawn((
-                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(14)), row_gap: px(3), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
+                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(12)), row_gap: px(2), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
                 BackgroundColor(UI_PANEL),
             ))
             .with_children(|panel| {
@@ -484,19 +490,20 @@ fn show(
                     panel
                         .spawn((
                             Row(k),
-                            Node { padding: UiRect::axes(px(14), px(2)), border_radius: BorderRadius::all(px(5)), ..default() },
+                            Node { padding: UiRect::axes(px(14), px(1)), border_radius: BorderRadius::all(px(5)), ..default() },
                             BackgroundColor(if on { UI_RED } else { Color::NONE }),
                         ))
-                        .with_child(text(20.0, if on { Color::WHITE } else { UI_DIM }, label));
+                        .with_child(text(18.0, if on { Color::WHITE } else { UI_DIM }, label));
                 }
             });
             if main {
-                let best = score::record(game.track).map_or("no lap on record on this track yet".into(), |t| format!("best lap on this track {}", clock(t)));
+                let best = score::record(game.track, game.style).map_or("no lap on record on this track yet".into(), |t| format!("best lap on this track {}", clock(t)));
+                let best = if list[menu.at.min(list.len() - 1)] == Item::Handling { game.style.words().into() } else { best };
                 root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
             }
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
-                        Drifting and slipstreaming fill the boost.     F or pad X: jump     V: ball camera (stadium)\n\
+                        Drifting and slipstreaming fill the boost.     F or pad X: jump     V: ball camera (stadium)     H or pad right: next handling\n\
                         F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
             root.spawn((
                 text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
@@ -576,7 +583,7 @@ mod tests {
             .init_resource::<Graphics>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
-            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, headline: String::new(), results: false })
+            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: Style::default(), headline: String::new(), results: false })
             .add_systems(Update, choose);
         app.world_mut().spawn(Window::default());
         app
@@ -605,7 +612,7 @@ mod tests {
     #[test]
     fn choices_change_and_come_round() {
         let mut app = app(Mode::Menu);
-        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
+        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
             let at = MAIN.iter().position(|i| *i == item).unwrap();
             app.world_mut().resource_mut::<Menu>().at = at;
             let label = |app: &App| {

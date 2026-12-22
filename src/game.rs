@@ -26,6 +26,7 @@ pub enum Mode {
     TimeTrial,
     #[default]
     Free,
+    Playground,
 }
 
 impl Mode {
@@ -34,6 +35,7 @@ impl Mode {
         match self {
             Mode::Menu => now.unwrap_or(Level::Track(track)),
             Mode::Race | Mode::TimeTrial | Mode::Free => Level::Track(track),
+            Mode::Playground => Level::Playground,
         }
     }
 }
@@ -85,11 +87,13 @@ impl Plugin for GamePlugin {
         let set = |name: &str| std::env::var_os(name).is_some();
         // Scripted runs go straight to driving; `RACING_MODE` says what.
         let scripted = ["RACING_DRIVE", "RACING_REPLAY", "RACING_SCREENSHOT", "RACING_TOUR", "RACING_START", "RACING_LEVEL"].into_iter().any(set);
+        let level = std::env::var("RACING_LEVEL").ok().and_then(|l| Level::named(&l));
         let first = match std::env::var("RACING_MODE").as_deref() {
             Ok("menu") => Mode::Menu,
             Ok("race") => Mode::Race,
             Ok("trial") => Mode::TimeTrial,
             Ok("free") => Mode::Free,
+            _ if level == Some(Level::Playground) => Mode::Playground,
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
@@ -178,6 +182,7 @@ enum Item {
     TimeTrial,
     Free,
     Track,
+    Playground,
     Rivals,
     Laps,
     Paint,
@@ -191,7 +196,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Playground, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
@@ -215,6 +220,7 @@ impl Item {
             Item::TimeTrial => "Time trial".into(),
             Item::Free => "Free drive".into(),
             Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
+            Item::Playground => "Playground".into(),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
@@ -329,6 +335,7 @@ fn choose(
             Item::Race => wanted.0 = Some(Mode::Race),
             Item::TimeTrial => wanted.0 = Some(Mode::TimeTrial),
             Item::Free => wanted.0 = Some(Mode::Free),
+            Item::Playground => wanted.0 = Some(Mode::Playground),
             Item::Resume => {
                 game.paused = false;
                 clock.unpause();
@@ -540,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_menu_picks_what_it_says() {
-        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free)] {
+        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free), (6, Mode::Playground)] {
             let mut app = app(Mode::Menu);
             for _ in 0..downs {
                 press(&mut app, KeyCode::ArrowDown);

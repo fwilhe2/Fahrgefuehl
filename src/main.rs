@@ -16,6 +16,7 @@ mod letters;
 mod level;
 mod loading;
 mod particles;
+mod playground;
 mod race;
 mod replay;
 mod roadside;
@@ -58,7 +59,7 @@ impl Plugin for SimPlugin {
         app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
-            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin, level::LevelPlugin, stunts::StuntsPlugin));
+            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin, level::LevelPlugin, stunts::StuntsPlugin, playground::PlaygroundPlugin));
         // The steps are many and their systems tiny: handing them round
         // between threads costs more than running them in turn.
         fn alone(app: &mut App, label: impl bevy::ecs::schedule::ScheduleLabel) {

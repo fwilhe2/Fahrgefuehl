@@ -5,17 +5,17 @@
 //! its mesh. The physics side spawns here; [`TrackVisuals`] gives the
 //! pieces meshes and materials when there is a window to draw them in.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{collections::HashMap, f32::consts::{FRAC_PI_2, TAU}};
 
 use avian3d::prelude::*;
 use bevy::{math::Affine2, prelude::*};
 
-use crate::{car::Layer, scenery::{APRON, Flats}, textures};
+use crate::{car::Layer, scenery::{APRON, Flats}, shapes::{Shape, srgb}, textures};
 
 /// Half the side of the ground slab, m.
 pub const GROUND_HALF: f32 = 2000.0;
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, Debug)]
 pub enum Piece {
     /// Whether some of it is paved.
     Ground { paved: bool },
@@ -24,6 +24,11 @@ pub enum Piece {
     /// Lying across the road (axis along x): a bump.
     Hump { radius: f32, width: f32 },
     Cone,
+    Ball { radius: f32, color: Color },
+    /// Standing on end: a barrel.
+    Drum { radius: f32, height: f32, color: Color },
+    /// For bowling.
+    Pin { radius: f32, height: f32 },
     /// Paint on the ground: no collider.
     Paint { size: Vec2 },
 }
@@ -39,7 +44,7 @@ pub fn spawn_ground(commands: &mut Commands, paved: bool) {
     ));
 }
 
-fn solid(commands: &mut Commands, piece: Piece, collider: Collider, transform: Transform) {
+pub fn solid(commands: &mut Commands, piece: Piece, collider: Collider, transform: Transform) {
     commands.spawn((
         piece,
         RigidBody::Static,
@@ -49,7 +54,7 @@ fn solid(commands: &mut Commands, piece: Piece, collider: Collider, transform: T
     ));
 }
 
-fn block(commands: &mut Commands, size: Vec3, color: Color, transform: Transform) {
+pub fn block(commands: &mut Commands, size: Vec3, color: Color, transform: Transform) {
     solid(commands, Piece::Box { size, color }, Collider::cuboid(size.x, size.y, size.z), transform);
 }
 
@@ -66,6 +71,29 @@ fn cone(commands: &mut Commands, at: Vec2) {
 
 fn paint(commands: &mut Commands, size: Vec2, at: Vec2) {
     commands.spawn((Piece::Paint { size }, Transform::from_xyz(at.x, 0.01, at.y)));
+}
+
+/// A thing that can be knocked about: its collider, and its mass in kg.
+pub fn loose(commands: &mut Commands, piece: Piece, collider: Collider, mass: f32, at: Transform) -> Entity {
+    commands
+        .spawn((piece, RigidBody::Dynamic, collider, Mass(mass), CollisionLayers::new(Layer::Prop, LayerMask::ALL), Friction::new(0.6), at))
+        .id()
+}
+
+/// A shape to be drawn, on whatever it is put: becomes a mesh when there is
+/// a window.
+#[derive(Component)]
+pub struct Drawn(pub Shape);
+
+fn draw(mut commands: Commands, mut drawn: Query<(Entity, &mut Drawn)>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut plain: Local<Option<Handle<StandardMaterial>>>) {
+    for (entity, mut shape) in &mut drawn {
+        let mesh = std::mem::take(&mut shape.0).mesh();
+        // Shapes made of single faces show both sides.
+        let material = plain
+            .get_or_insert_with(|| materials.add(StandardMaterial { perceptual_roughness: 0.7, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() }))
+            .clone();
+        commands.entity(entity).insert((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material))).remove::<Drawn>();
+    }
 }
 
 /// A cheap repeatable hash, so the scenery is the same every run.
@@ -152,7 +180,7 @@ pub struct TrackVisuals;
 
 impl Plugin for TrackVisuals {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, dress);
+        app.add_systems(Update, (dress, draw));
     }
 }
 
@@ -165,8 +193,15 @@ fn dress(
     mut images: ResMut<Assets<Image>>,
     mut cone_look: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
     mut paint_look: Local<Option<Handle<StandardMaterial>>>,
+    mut known: Local<HashMap<String, (Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {
     for (entity, piece) in &pieces {
+        // The same look for the same piece: a hundred bricks are one draw.
+        let kind = format!("{piece:?}");
+        if let Some((mesh, material)) = known.get(&kind) {
+            commands.entity(entity).insert((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+            continue;
+        }
         let (mesh, material) = match *piece {
             Piece::Ground { paved: false } => {
                 commands.entity(entity).insert(Visibility::default());
@@ -196,6 +231,33 @@ fn dress(
                 meshes.add(Cylinder::new(radius, width).mesh().resolution(96)),
                 materials.add(StandardMaterial { base_color: Color::srgb(0.45, 0.45, 0.47), perceptual_roughness: 0.9, ..default() }),
             ),
+            Piece::Ball { radius, color } => (
+                meshes.add(football(radius, color)),
+                materials.add(StandardMaterial { perceptual_roughness: 0.45, ..default() }),
+            ),
+            Piece::Drum { radius, height, color } => {
+                let c = color.to_linear();
+                let color = Vec3::new(c.red, c.green, c.blue);
+                let mut shape = Shape::default();
+                let foot = |y: f32| Transform::from_xyz(0.0, y - height / 2.0, 0.0);
+                shape.round(foot(0.0), radius, radius, height, 18, color);
+                for y in [0.02, 0.33, 0.64, 0.94] {
+                    shape.round(foot(y * height), radius * 1.04, radius * 1.04, 0.04 * height, 18, color * 0.6);
+                }
+                (meshes.add(shape.mesh()), materials.add(StandardMaterial { perceptual_roughness: 0.5, ..default() }))
+            }
+            Piece::Pin { radius, height } => {
+                let mut shape = Shape::default();
+                let (white, red) = (srgb(0.95, 0.94, 0.90), srgb(0.80, 0.08, 0.06));
+                // Radii up the pin, as shares.
+                let rings = [(0.0, 0.55), (0.12, 0.82), (0.30, 1.0), (0.45, 0.85), (0.62, 0.44), (0.68, 0.38), (0.74, 0.40), (0.86, 0.52), (0.95, 0.38), (1.0, 0.12)];
+                for pair in rings.windows(2) {
+                    let ((y0, r0), (y1, r1)) = (pair[0], pair[1]);
+                    let color = if (0.60..0.73).contains(&y0) { red } else { white };
+                    shape.round(Transform::from_xyz(0.0, (y0 - 0.5) * height, 0.0), r0 * radius, r1 * radius, (y1 - y0) * height, 18, color);
+                }
+                (meshes.add(shape.mesh()), materials.add(StandardMaterial { perceptual_roughness: 0.3, ..default() }))
+            }
             Piece::Cone => cone_look
                 .get_or_insert_with(|| {
                     (
@@ -213,8 +275,34 @@ fn dress(
                 (meshes.add(Plane3d::default().mesh().size(size.x, size.y)), material)
             }
         };
+        known.insert(kind, (mesh.clone(), material.clone()));
         commands.entity(entity).insert((Mesh3d(mesh), MeshMaterial3d(material)));
     }
+}
+
+/// A ball in two colours, so it can be seen to roll.
+fn football(radius: f32, color: Color) -> Mesh {
+    const SIDES: u32 = 32;
+    const RINGS: u32 = 18;
+    let c = color.to_linear();
+    let (light, dark) = (Vec3::splat(0.86), Vec3::new(c.red, c.green, c.blue));
+    let mut shape = Shape::default();
+    let on = |r: u32, s: u32| {
+        let (y, out) = (std::f32::consts::PI * r as f32 / RINGS as f32).sin_cos();
+        let (sin, cos) = (TAU * s as f32 / SIDES as f32).sin_cos();
+        Vec3::new(cos * y, out, sin * y)
+    };
+    for r in 0..RINGS {
+        for s in 0..SIDES {
+            let color = if (r / 3 + s / 4) % 2 == 0 { light } else { dark };
+            let i = shape.positions.len() as u32;
+            for p in [on(r, s), on(r, s + 1), on(r + 1, s + 1), on(r + 1, s)] {
+                shape.vertex(p * radius, p, color, Vec2::ZERO);
+            }
+            shape.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+    }
+    shape.mesh()
 }
 
 /// One 10 m tile of asphalt-grey with a line on two edges.

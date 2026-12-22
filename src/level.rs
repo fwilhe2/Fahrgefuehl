@@ -18,12 +18,14 @@ use crate::{
 pub enum Level {
     /// One of [`TRACKS`].
     Track(usize),
+    Playground,
 }
 
 impl Level {
     /// By name, for `RACING_LEVEL`.
     pub fn named(name: &str) -> Option<Self> {
         match name {
+            "playground" => Some(Level::Playground),
             _ => TRACKS.iter().position(|t| t.key == name).map(Level::Track),
         }
     }
@@ -34,13 +36,14 @@ impl Level {
 
     /// Where the car can jump.
     pub fn jumps(self) -> bool {
-        !self.is_track()
+        matches!(self, Level::Playground)
     }
 
     /// Where a car starts.
     pub fn start(self, circuit: Option<&Circuit>) -> Transform {
         match self {
             Level::Track(_) => circuit.map_or(Transform::from_xyz(0.0, 0.8, 0.0), Circuit::grid),
+            Level::Playground => crate::playground::START,
         }
     }
 }
@@ -94,6 +97,10 @@ pub fn load(world: &mut World, level: Level, anew: bool) {
             circuit::spawn_circuit(&mut world.commands(), &circuit);
             world.insert_resource(Flats::new(&circuit));
             world.insert_resource(circuit);
+        }
+        Level::Playground => {
+            track::spawn_ground(&mut world.commands(), true);
+            world.insert_resource(Flats::pad(crate::playground::PAD));
         }
     }
     world.flush();

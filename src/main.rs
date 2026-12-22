@@ -11,6 +11,7 @@ mod controls;
 mod game;
 mod hud;
 mod juice;
+mod landmarks;
 mod letters;
 mod loading;
 mod particles;
@@ -156,7 +157,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin))
+    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, landmarks::LandmarksPlugin))
     .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
         track::spawn_ground(&mut commands);
         track::spawn_features(&mut commands);
@@ -169,8 +170,10 @@ fn main() {
         // In the game's own seconds, once loaded: a slow machine takes the
         // same pictures. One time or several, `3,8.5`: out.png, then out-2.png and so on.
         let after: Vec<f32> = std::env::var("RACING_SHOT_AFTER").unwrap_or("3".into()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
-        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Virtual>>, mut taken: Local<usize>, mut exit: MessageWriter<AppExit>| {
-            let t = time.elapsed_secs();
+        // A script of keys goes by the real clock, pauses included.
+        let real = std::env::var_os("RACING_KEYS").is_some();
+        app.add_systems(Update, move |mut commands: Commands, clock: (Res<Time<Virtual>>, Res<Time<Real>>), mut taken: Local<usize>, mut exit: MessageWriter<AppExit>| {
+            let t = if real { clock.1.elapsed_secs() } else { clock.0.elapsed_secs() };
             if after.get(*taken).is_some_and(|at| t > *at) {
                 *taken += 1;
                 let path = if *taken == 1 { path.clone() } else { path.replace(".png", &format!("-{}.png", *taken)) };
@@ -183,6 +186,9 @@ fn main() {
     }
     if let Ok(dir) = std::env::var("RACING_TOUR") {
         app.add_plugins(tour::TourPlugin { dir });
+    }
+    if let Ok(script) = std::env::var("RACING_KEYS") {
+        app.add_plugins(tour::KeysPlugin { script });
     }
     if std::env::var_os("RACING_FPS").is_some() {
         app.add_systems(FixedFirst, |mut steps: ResMut<FixedSteps>| {

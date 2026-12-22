@@ -7,6 +7,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     circuit::{Circuit, STEP, Sample, WALL_HEIGHT, WALL_THICK, WIDTH},
+    landmarks::{BRIDGES, VILLAGE},
     letters,
     race::{COUNTDOWN, Phase, Race},
     sky::Mood,
@@ -114,6 +115,16 @@ pub fn taken(circuit: &Circuit) -> Vec<(Vec2, f32)> {
     row(PITS.0, -24.0, PITS.1 + 20.0, 20.0);
     for &(at, side, _) in BILLBOARDS {
         row(at - 12.0, side * 12.0, 30.0, 9.0);
+    }
+    for &(at, _) in BRIDGES {
+        row(at, -16.0, 1.0, 11.0);
+        row(at, 16.0, 1.0, 11.0);
+    }
+    circles.push(VILLAGE);
+    // And a view of it from the end of the start straight.
+    for k in 0..8 {
+        let t = k as f32 / 8.0;
+        circles.push((Vec2::new(425.0, -560.0).lerp(VILLAGE.0, t), 34.0 + 60.0 * t));
     }
     circles
 }

@@ -98,7 +98,7 @@ fn approach(current: f32, target: f32, rise: f32, fall: f32, dt: f32) -> f32 {
     current + (target - current).clamp(-step, step)
 }
 
-fn read_input(
+pub fn read_input(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,

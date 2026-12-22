@@ -17,7 +17,7 @@ struct Ready {
 }
 
 #[derive(Component)]
-struct Curtain;
+pub struct Curtain;
 
 pub struct LoadingPlugin;
 

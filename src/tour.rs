@@ -41,7 +41,9 @@ const STOPS: &[Stop] = &[
     Stop { name: "6-hairpin", at: Place::Lap(1160.0), eye: CHASE.0, look: CHASE.1 },
     Stop { name: "7-banked", at: Place::Lap(-240.0), eye: CHASE.0, look: CHASE.1 },
     Stop { name: "8-above", at: Place::Lap(700.0), eye: Vec3::new(-60.0, 45.0, 120.0), look: Vec3::new(30.0, 0.0, -60.0) },
-    Stop { name: "9-proving", at: Place::Proving(0.0, 0.0), eye: CHASE.0, look: CHASE.1 },
+    Stop { name: "9-bridge", at: Place::Lap(215.0), eye: CHASE.0, look: CHASE.1 },
+    Stop { name: "a-village", at: Place::Lap(560.0), eye: Vec3::new(0.0, 30.0, 0.0), look: Vec3::new(-60.0, 22.0, -60.0) },
+    Stop { name: "b-proving", at: Place::Proving(0.0, 0.0), eye: CHASE.0, look: CHASE.1 },
 ];
 
 /// Frames to settle at a stop, and then to time the GPU over.
@@ -127,5 +129,65 @@ fn tour(
         tour.stop += 1;
         tour.frame = 0;
         tour.gpu.clear();
+    }
+}
+
+/// `RACING_KEYS="1:Enter,6:Escape,8:KeyW+3"`: presses keys at those
+/// seconds, once loaded (`+3`: holds it that long), to walk through the
+/// menus and the game from a script.
+pub struct KeysPlugin {
+    pub script: String,
+}
+
+#[derive(Resource)]
+struct Script(Vec<(f32, KeyCode, f32, u8)>);
+
+impl Plugin for KeysPlugin {
+    fn build(&self, app: &mut App) {
+        let steps = self.script.split(',').filter_map(|step| {
+            let (at, key) = step.trim().split_once(':')?;
+            let (name, hold) = key.split_once('+').unwrap_or((key, "0.05"));
+            let code = match name {
+                "Enter" => KeyCode::Enter,
+                "Escape" => KeyCode::Escape,
+                "Up" => KeyCode::ArrowUp,
+                "Down" => KeyCode::ArrowDown,
+                "Left" => KeyCode::ArrowLeft,
+                "Right" => KeyCode::ArrowRight,
+                "Space" => KeyCode::Space,
+                "Shift" => KeyCode::ShiftLeft,
+                "KeyW" => KeyCode::KeyW,
+                "KeyA" => KeyCode::KeyA,
+                "KeyS" => KeyCode::KeyS,
+                "KeyD" => KeyCode::KeyD,
+                "KeyR" => KeyCode::KeyR,
+                "KeyT" => KeyCode::KeyT,
+                "KeyC" => KeyCode::KeyC,
+                "KeyQ" => KeyCode::KeyQ,
+                "KeyB" => KeyCode::KeyB,
+                _ => {
+                    eprintln!("RACING_KEYS: no key {name}");
+                    return None;
+                }
+            };
+            Some((at.parse().ok()?, code, hold.parse().ok()?, 0))
+        });
+        app.insert_resource(Script(steps.collect())).add_systems(PreUpdate, press.after(bevy::input::InputSystems).before(crate::controls::read_input));
+    }
+}
+
+fn press(time: Res<Time<Real>>, loading: Query<(), With<crate::loading::Curtain>>, mut script: ResMut<Script>, mut keys: ResMut<ButtonInput<KeyCode>>, mut clock: Local<f32>) {
+    if !loading.is_empty() {
+        return;
+    }
+    *clock += time.delta_secs();
+    for (at, key, hold, state) in &mut script.0 {
+        if *state == 0 && *clock >= *at {
+            keys.press(*key);
+            *state = 1;
+        } else if *state == 1 && *clock >= *at + *hold {
+            keys.release(*key);
+            *state = 2;
+        }
     }
 }

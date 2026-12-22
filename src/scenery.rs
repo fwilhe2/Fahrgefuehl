@@ -24,7 +24,7 @@ const CELL: f32 = 25.0;
 pub const APRON: (Vec2, Vec2) = (Vec2::new(-150.0, -1250.0), Vec2::new(175.0, 50.0));
 
 /// The parts that must stay flat: x and z from and to.
-struct Flats([(Vec2, Vec2); 2]);
+pub struct Flats([(Vec2, Vec2); 2]);
 
 fn beyond(rect: &(Vec2, Vec2), p: Vec2) -> f32 {
     (rect.0 - p).max(p - rect.1).max(Vec2::ZERO).length()
@@ -36,12 +36,12 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 impl Flats {
-    fn new(circuit: &Circuit) -> Self {
+    pub fn new(circuit: &Circuit) -> Self {
         let (low, high) = circuit.bounds();
         Self([APRON, (low - 40.0, high + 40.0)])
     }
 
-    fn height(&self, p: Vec2) -> f32 {
+    pub fn height(&self, p: Vec2) -> f32 {
         let d = beyond(&self.0[0], p).min(beyond(&self.0[1], p));
         if d < 60.0 {
             return 0.0;

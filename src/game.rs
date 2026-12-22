@@ -348,7 +348,7 @@ fn show(
         .with_children(|root| {
             if main {
                 root.spawn((ImageNode::new(title), Node { width: px(560), height: px(66), margin: UiRect::bottom(px(10)), ..default() }));
-                root.spawn((Node { width: px(560), height: px(5), margin: UiRect::bottom(px(26)), ..default() }, BackgroundColor(UI_RED)));
+                root.spawn((Node { width: px(560), height: px(5), margin: UiRect::bottom(px(18)), ..default() }, BackgroundColor(UI_RED)));
             }
             root.spawn((
                 Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(14)), row_gap: px(3), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
@@ -381,10 +381,10 @@ fn show(
                     panel
                         .spawn((
                             Row(k),
-                            Node { padding: UiRect::axes(px(14), px(7)), border_radius: BorderRadius::all(px(5)), ..default() },
+                            Node { padding: UiRect::axes(px(14), px(4)), border_radius: BorderRadius::all(px(5)), ..default() },
                             BackgroundColor(if on { UI_RED } else { Color::NONE }),
                         ))
-                        .with_child(text(22.0, if on { Color::WHITE } else { UI_DIM }, label));
+                        .with_child(text(20.0, if on { Color::WHITE } else { UI_DIM }, label));
                 }
             });
             if main {

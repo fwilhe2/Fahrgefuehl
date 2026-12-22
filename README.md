@@ -152,7 +152,9 @@ Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 a picture of each and prints what it costs the GPU. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_MOOD=sunset` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`
-hides the instruments.
+hides the instruments. `RACING_KEYS="1:Enter,9:KeyW+30"`
+presses keys at those seconds, to walk through menus and races from a
+script.
 
 `RACING_PANEL=1` opens both panels. `RACING_DRIVE=bot` lets the bot drive,
 `RACING_REPLAY=replays/drift-demo.ron` plays a recording, `RACING_SOUND=off`

@@ -202,7 +202,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut fonts: R
         .spawn(corner(Node { top: percent(17), width: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(8), ..default() }))
         .with_children(|middle| {
             middle.spawn((CountImage, ImageNode::new(digits[3].clone()), Node { width: px(100), height: px(140), display: Display::None, ..default() }));
-            middle.spawn((BannerText, words(44.0, Color::WHITE)));
+            middle.spawn((BannerText, words(44.0, Color::WHITE), TextLayout::justify(Justify::Center)));
             middle.spawn((DriftText, words(24.0, AMBER), TextLayout::justify(Justify::Center)));
         });
 
@@ -416,7 +416,7 @@ fn middle(
     car: Single<(&Transform, &CarState, &LapTimer), With<Player>>,
     time: Res<Time>,
     mut count: Single<(&mut ImageNode, &mut Node), With<CountImage>>,
-    mut banner: Single<(&mut Text, &mut TextColor), (With<BannerText>, Without<DriftText>)>,
+    mut banner: Single<(&mut Text, &mut TextColor, &mut TextFont), (With<BannerText>, Without<DriftText>)>,
     mut drift: Single<&mut Text, With<DriftText>>,
     mut wrong: Local<f32>,
 ) {
@@ -441,6 +441,11 @@ fn middle(
     } else {
         (String::new(), Color::WHITE)
     };
+    // A sentence is written smaller than a shout, clear of the corners.
+    let size = FontSize::Px(if words.lines().any(|l| l.chars().count() > 24) { 24.0 } else { 44.0 });
+    if banner.2.font_size != size {
+        banner.2.font_size = size;
+    }
     put(&mut banner.0, words);
     banner.1.set_if_neq(TextColor(color));
     let line = if drifts.points > 60.0 {

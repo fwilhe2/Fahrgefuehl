@@ -1613,7 +1613,7 @@ fn traffic(
             if whose == trip.way && (was - km * 1000.0) * (now - km * 1000.0) < 0.0 && over > 10.0 {
                 let fine = [(16.0, 40), (21.0, 60), (26.0, 100), (31.0, 150), (41.0, 200), (51.0, 320), (61.0, 480), (71.0, 600), (f32::MAX, 700)].iter().find(|f| over < f.0).unwrap().1;
                 trip.fines += fine;
-                banner.say(format!("GEBLITZT!  {:.0} at {limit}:  {fine} €", my_speed.abs() * 3.6), Color::srgb(1.0, 0.25, 0.2), 4.0);
+                banner.say(format!("GEBLITZT!\n{:.0} at {limit}:  {fine} €", my_speed.abs() * 3.6), Color::srgb(1.0, 0.25, 0.2), 4.0);
             }
         }
         let passed = |km: f64| (was - km * 1000.0) * (now - km * 1000.0) < 0.0;

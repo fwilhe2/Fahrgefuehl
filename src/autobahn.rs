@@ -23,7 +23,7 @@ use bevy::{
 use bevy_transform_interpolation::TranslationEasingState;
 
 use crate::{
-    car::{CarInput, CarSpec, CarState, Layer, Meadow, drive, reset_cars},
+    car::{CarInput, CarSpec, CarState, Layer, Meadow, RoadGrip, drive, reset_cars},
     circuit::steer_to,
     controls::{Bot, Player},
     country::{self, Country, Growing, country},
@@ -195,6 +195,23 @@ impl Road {
     fn local(&self, world: DVec3) -> Vec3 {
         (world - self.zero()).as_vec3()
     }
+
+    /// The tunnel close by, if there is one: where it is dry in the rain.
+    pub fn roof(&self, near: Vec3) -> Option<Roof> {
+        let t = -self.world(near).z;
+        let (tunnel, middle) = route::tunnels().iter().find(|(tunnel, middle)| (t - middle).abs() < tunnel.long as f64 * PIECE / 2.0 + 200.0)?;
+        let half = tunnel.long as f64 * PIECE / 2.0;
+        Some(Roof([(middle - half, 1.0), (middle + half, -1.0)].map(|(t, way)| (self.local(on_road(t, 0.0)), forward(t).as_vec3() * way))))
+    }
+}
+
+/// A tunnel's two mouths, and the way in from each.
+pub struct Roof([(Vec3, Vec3); 2]);
+
+impl Roof {
+    pub fn covers(&self, at: Vec3) -> bool {
+        self.0.iter().all(|(mouth, inward)| (at - mouth).dot(*inward) > 0.0 && at.y < mouth.y + 12.0)
+    }
 }
 
 /// On the hard shoulder where the drive begins.
@@ -221,6 +238,8 @@ fn pose(road: &Road, t: f64, u: f32, way: f32) -> Transform {
 /// A piece of road worked out: shapes and colliders, from its anchor.
 struct Plan {
     anchor: DVec3,
+    /// In a tunnel, where no rain gets.
+    dry: bool,
     asphalt: Shape,
     paint: Shape,
     land: Shape,
@@ -482,6 +501,7 @@ fn plan(k: i64) -> Plan {
         solid: Collider::trimesh(deck, deck_faces),
         rails: Collider::trimesh_with_config(corners, faces, TrimeshFlags::FIX_INTERNAL_EDGES),
         ground: Collider::trimesh(points(&fields), solid_land),
+        dry: over,
         asphalt,
         paint,
         land: fields,
@@ -738,26 +758,6 @@ fn clearing(k: i64, t: f64, u: f32, c: &Country) -> bool {
     bridge || built || view || route::wet(t, u) || sight || village(k, c).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
 }
 
-/// Signs, bridges, noise walls, villages: what piece `k` has beside and
-/// over it.
-fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
-    let (white, blue, black, steel, concrete) = (srgb(0.93, 0.93, 0.91), srgb(0.02, 0.16, 0.52), srgb(0.03, 0.03, 0.035), srgb(0.50, 0.53, 0.56), srgb(0.66, 0.65, 0.62));
-    // Facing the traffic that goes `way` along the road.
-    let facing = |t: f64, u: f32, y: f32, way: f32| {
-        Transform::from_translation(road(t, u, y)).with_rotation(Transform::default().looking_to(forward(t).as_vec3() * way, Vec3::Y).rotation)
-    };
-    let kind = k.rem_euclid(12);
-    for way in [1.0f32, -1.0] {
-        // Kilometre boards, every 500 m along the road.
-        let first = (route::along(from) / 500.0).ceil() as i64;
-        let next = (route::along(from + PIECE) / 500.0).ceil() as i64;
-        for half in first..next {
-            let at = facing(route::at(500.0 * half as f64), way * 18.6, 0.0, way);
-            let text = format!("{:.1}", half.abs() as f64 / 2.0);
-            things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
-            things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
-            things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
-        }
 /// The signs about speed for those who drive `way`: at which km, and the
 /// limit, or none any more.
 fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
@@ -783,6 +783,26 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
     all
 }
 
+/// Signs, bridges, noise walls, villages: what piece `k` has beside and
+/// over it.
+fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
+    let (white, blue, black, steel, concrete) = (srgb(0.93, 0.93, 0.91), srgb(0.02, 0.16, 0.52), srgb(0.03, 0.03, 0.035), srgb(0.50, 0.53, 0.56), srgb(0.66, 0.65, 0.62));
+    // Facing the traffic that goes `way` along the road.
+    let facing = |t: f64, u: f32, y: f32, way: f32| {
+        Transform::from_translation(road(t, u, y)).with_rotation(Transform::default().looking_to(forward(t).as_vec3() * way, Vec3::Y).rotation)
+    };
+    let kind = k.rem_euclid(12);
+    for way in [1.0f32, -1.0] {
+        // Kilometre boards, every 500 m along the road.
+        let first = (route::along(from) / 500.0).ceil() as i64;
+        let next = (route::along(from + PIECE) / 500.0).ceil() as i64;
+        for half in first..next {
+            let at = facing(route::at(500.0 * half as f64), way * 18.6, 0.0, way);
+            let text = format!("{:.1}", half.abs() as f64 / 2.0);
+            things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
+            things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
+            things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
+        }
         // Limits: where one begins or changes, and now and then in it; and
         // the end of them all.
         for (at, sign) in limit_signs(way) {
@@ -794,6 +814,12 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
                 let at = facing(t, u, if u.abs() < 1.0 { 0.9 } else { 0.0 }, way);
                 things.cuboid(at * Transform::from_xyz(0.0, 1.5, -0.10), Vec3::new(0.09, 3.6, 0.09), steel);
                 let disc = at * Transform::from_xyz(0.0, 2.7, 0.0).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
+                if let Some(limit) = sign {
+                    things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.66, 0.66, 0.04, 32, srgb(0.78, 0.04, 0.05));
+                    things.round(disc, 0.50, 0.50, 0.02, 32, white);
+                    things.text(at * Transform::from_xyz(0.0, 2.7, 0.035), &limit.to_string(), if limit > 99 { 0.40 } else { 0.52 }, black);
+                    continue;
+                }
                 things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.62, 0.62, 0.04, 32, black);
                 things.round(disc, 0.585, 0.585, 0.02, 32, white);
                 for bar in 0..5 {
@@ -802,6 +828,17 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
                     let turn = Quat::from_rotation_z(-0.9);
                     let place = at * Transform::from_translation(Vec3::new(0.0, 2.7, 0.03) + turn * Vec3::X * off).with_rotation(turn);
                     things.cuboid(place, Vec3::new(0.05, long, 0.01), black);
+                }
+            }
+        }
+        // The grey box that flashes.
+        for (at, whose) in route::CAMERAS {
+            let t = route::at(at * 1000.0);
+            if whose == way && (from..from + PIECE).contains(&t) {
+                let at = facing(t, way * 17.9, 0.0, way);
+                things.round(at * Transform::from_xyz(0.0, -0.8, 0.0), 0.34, 0.34, 3.4, 16, srgb(0.42, 0.45, 0.47));
+                for y in [1.35, 1.9, 2.35] {
+                    things.round(at * Transform::from_xyz(0.0, y, 0.0), 0.355, 0.355, 0.2, 16, black);
                 }
             }
         }
@@ -814,12 +851,6 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
             things.cuboid(facing(t, way * 9.2, 8.2, way), Vec3::new(18.8, 0.5, 0.4), steel);
             let here = route::along(t) / 1000.0;
             for (n, city) in route::next(here, way).into_iter().take(2).enumerate() {
-                if let Some(limit) = sign {
-                    things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.66, 0.66, 0.04, 32, srgb(0.78, 0.04, 0.05));
-                    things.round(disc, 0.50, 0.50, 0.02, 32, white);
-                    things.text(at * Transform::from_xyz(0.0, 2.7, 0.035), &limit.to_string(), if limit > 99 { 0.40 } else { 0.52 }, black);
-                    continue;
-                }
                 let far = (city.km - here).abs().round().max(1.0);
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
@@ -831,17 +862,6 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
             }
         }
         // Walls against the noise, by the woods' edge.
-        // The grey box that flashes.
-        for (at, whose) in route::CAMERAS {
-            let t = route::at(at * 1000.0);
-            if whose == way && (from..from + PIECE).contains(&t) {
-                let at = facing(t, way * 17.9, 0.0, way);
-                things.round(at * Transform::from_xyz(0.0, -0.8, 0.0), 0.34, 0.34, 3.4, 16, srgb(0.42, 0.45, 0.47));
-                for y in [1.35, 1.9, 2.35] {
-                    things.round(at * Transform::from_xyz(0.0, y, 0.0), 0.355, 0.355, 0.2, 16, black);
-                }
-            }
-        }
         if ((9..=11).contains(&k.rem_euclid(23)) && way > 0.0 && !route::on_bridge(k)) || (c.town > 0.5 && (k + 2 * (way > 0.0) as i64).rem_euclid(7) < 4 && !route::on_bridge(k) && !route::in_cutting(k)) {
             for n in 0..64 {
                 let t = from + 4.0 * n as f64 + 2.0;
@@ -982,8 +1002,9 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
 
 #[derive(Resource)]
 struct Looks {
-    asphalt: Handle<StandardMaterial>,
-    paint: Handle<StandardMaterial>,
+    /// Under the sky, and in a tunnel.
+    asphalt: [Handle<StandardMaterial>; 2],
+    paint: [Handle<StandardMaterial>; 2],
     grass: Handle<StandardMaterial>,
     plain: Handle<StandardMaterial>,
     leaves: Handle<StandardMaterial>,
@@ -1019,9 +1040,11 @@ fn looks(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
             meshes.add(shape.mesh())
         })
         .collect();
+    let asphalt = StandardMaterial { base_color_texture: Some(images.add(roadside::asphalt_texture())), perceptual_roughness: 0.82, reflectance: 0.35, ..default() };
+    let paint = StandardMaterial { base_color_texture: Some(images.add(roadside::paint_texture())), perceptual_roughness: 0.55, depth_bias: 20.0, ..default() };
     commands.insert_resource(Looks {
-        asphalt: materials.add(StandardMaterial { base_color_texture: Some(images.add(roadside::asphalt_texture())), perceptual_roughness: 0.82, reflectance: 0.35, ..default() }),
-        paint: materials.add(StandardMaterial { base_color_texture: Some(images.add(roadside::paint_texture())), perceptual_roughness: 0.55, depth_bias: 20.0, ..default() }),
+        asphalt: [asphalt.clone(), asphalt].map(|m| materials.add(m)),
+        paint: [paint.clone(), paint].map(|m| materials.add(m)),
         grass: materials.add(StandardMaterial { base_color_texture: Some(images.add(scenery::grass_texture())), perceptual_roughness: 0.95, reflectance: 0.2, ..default() }),
         plain: materials.add(StandardMaterial { perceptual_roughness: 0.75, reflectance: 0.3, ..default() }),
         lamps: materials.add(StandardMaterial { unlit: true, ..default() }),
@@ -1054,7 +1077,9 @@ fn lay(commands: &mut Commands, drawing: &mut Drawing, road: &Road, plan: Plan) 
     }
     if let (Some(looks), Some(meshes)) = (&drawing.looks, &mut drawing.meshes) {
         commands.entity(solid).insert(Visibility::default());
-        for (shape, look, shiny) in [(plan.asphalt, &looks.asphalt, Some(Shines(0.82, 0.18))), (plan.paint, &looks.paint, Some(Shines(0.55, 0.2))), (plan.land, &looks.grass, None), (plan.lamps, &looks.lamps, None), (plan.water, &looks.water, None)] {
+        let wet = |dry: f32, soaked: f32| (!plan.dry).then_some(Shines(dry, soaked));
+        let inside = plan.dry as usize;
+        for (shape, look, shiny) in [(plan.asphalt, &looks.asphalt[inside], wet(0.82, 0.18)), (plan.paint, &looks.paint[inside], wet(0.55, 0.2)), (plan.land, &looks.grass, None), (plan.lamps, &looks.lamps, None), (plan.water, &looks.water, None)] {
             if shape.is_empty() {
                 continue;
             }
@@ -1303,6 +1328,8 @@ struct Trip {
     /// 1 southwards.
     way: f32,
     arrived: bool,
+    /// What the cameras cost so far, €.
+    fines: u32,
     seed: u32,
 }
 
@@ -1328,10 +1355,8 @@ impl Plugin for AutobahnPlugin {
                     .run_if(resource_exists::<Road>),
             )
             .add_systems(FixedPostUpdate, recentre.before(PhysicsSystems::First))
-    /// What the cameras cost so far, €.
-    fines: u32,
             .add_systems(PostUpdate, stream.before(TransformSystems::Propagate))
-            .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again).run_if(resource_exists::<Mood>).before(TransformSystems::Propagate).after(stream))
+            .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again, dry_inside).run_if(resource_exists::<Mood>).before(TransformSystems::Propagate).after(stream))
             .add_systems(Update, notes.run_if(resource_exists::<Road>.and_then(resource_exists::<Game>)));
     }
 }
@@ -1403,6 +1428,16 @@ fn light_again(road: Option<Res<Road>>, mut camera: Query<&mut EnvironmentMapLig
     }
 }
 
+/// In a tunnel the road is dry, and holds as well as on any fine day.
+fn dry_inside(road: Option<Res<Road>>, mood: Res<Mood>, grip: Option<ResMut<RoadGrip>>, car: Option<Single<&Position, With<Player>>>) {
+    let (Some(mut grip), Some(car)) = (grip, car) else { return };
+    let inside = road.and_then(|r| r.roof(car.0)).is_some_and(|r| r.covers(car.0));
+    let holds = if inside { 1.0 } else { mood.grip() };
+    if grip.0 != holds {
+        grip.0 = holds;
+    }
+}
+
 /// The dot on the map of the country.
 #[derive(Component)]
 struct Here;
@@ -1434,6 +1469,12 @@ fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut 
         format!("average {:.0}, top {:.0} km/h", trip.driven as f32 / trip.time.max(1.0) * 3.6, trip.fastest * 3.6),
         format!("overtaken {}, close {}", trip.passed, trip.close),
     ]);
+    if let Some(limit) = route::limit(km) {
+        lines.push(format!("limit {limit}"));
+    }
+    if trip.fines > 0 {
+        lines.push(format!("fines {} €", trip.fines));
+    }
     if notes.0 != lines {
         notes.0 = lines;
     }
@@ -1466,15 +1507,13 @@ fn populate(
     // At the very start they are spread out already.
     let fresh = others.is_empty();
     *started = !fresh;
+    // More of them round the cities, fewer in the heath.
+    let km = route::along(t) / 1000.0;
+    let busy = 0.75 + 0.6 * country(km + 0.8 * facing).town;
     for (against, most) in [(false, WITH), (true, AGAINST)] {
+        let most = (most as f32 * busy) as usize;
         let way = if against { -facing } else { facing } as f32;
         for _ in count[against as usize]..most {
-    if let Some(limit) = route::limit(km) {
-        lines.push(format!("limit {limit}"));
-    }
-    if trip.fines > 0 {
-        lines.push(format!("fines {} €", trip.fines));
-    }
             let lane = (trip.random() * 3.2).min(2.9) as usize;
             let lane = if trip.random() < 0.25 { 2 } else { lane };
             let kind = match (lane, trip.random()) {
@@ -1507,11 +1546,7 @@ fn populate(
             let pose = traffic_pose(&road, at, way, LANES[lane], size.y);
             let mut car = commands.spawn((
                 Part,
-    // More of them round the cities, fewer in the heath.
-    let km = route::along(t) / 1000.0;
-    let busy = 0.75 + 0.6 * country(km + 0.8 * facing).town;
                 Traffic { kind, way, t: at, u: LANES[lane], lane, speed: wish, wish, since: 0.0, given: None, wrecked: false, ahead: off > 0.0 },
-        let most = (most as f32 * busy) as usize;
                 RigidBody::Dynamic,
                 Collider::cuboid(size.x, size.y, size.z),
                 Mass(kind.mass()),
@@ -1569,6 +1604,16 @@ fn traffic(
         if before != land {
             banner.say(country::REGIONS[land].name, Color::srgb(0.95, 0.80, 0.55), 3.0);
         }
+        for (km, whose) in route::CAMERAS {
+            let limit = route::limit(km).unwrap_or(999);
+            // They take 3 % off.
+            let over = my_speed.abs() * 3.6 * 0.97 - limit as f32;
+            if whose == trip.way && (was - km * 1000.0) * (now - km * 1000.0) < 0.0 && over > 10.0 {
+                let fine = [(16.0, 40), (21.0, 60), (26.0, 100), (31.0, 150), (41.0, 200), (51.0, 320), (61.0, 480), (71.0, 600), (f32::MAX, 700)].iter().find(|f| over < f.0).unwrap().1;
+                trip.fines += fine;
+                banner.say(format!("GEBLITZT!  {:.0} at {limit}:  {fine} €", my_speed.abs() * 3.6), Color::srgb(1.0, 0.25, 0.2), 4.0);
+            }
+        }
         let passed = |km: f64| (was - km * 1000.0) * (now - km * 1000.0) < 0.0;
         if let Some(city) = route::stops().iter().find(|s| passed(s.km)) {
             let end = if trip.way > 0.0 { route::length() } else { 0.0 };
@@ -1604,16 +1649,6 @@ fn traffic(
         if !car.wrecked && car.given.is_some_and(|given| given.distance(velocity.0) > 1.2) {
             car.wrecked = true;
             if std::env::var_os("RACING_TRACE").is_some() {
-        for (km, whose) in route::CAMERAS {
-            let limit = route::limit(km).unwrap_or(999);
-            // They take 3 % off.
-            let over = my_speed.abs() * 3.6 * 0.97 - limit as f32;
-            if whose == trip.way && (was - km * 1000.0) * (now - km * 1000.0) < 0.0 && over > 10.0 {
-                let fine = [(16.0, 40), (21.0, 60), (26.0, 100), (31.0, 150), (41.0, 200), (51.0, 320), (61.0, 480), (71.0, 600), (f32::MAX, 700)].iter().find(|f| over < f.0).unwrap().1;
-                trip.fines += fine;
-                banner.say(format!("GEBLITZT!  {:.0} at {limit}:  {fine} €", my_speed.abs() * 3.6), Color::srgb(1.0, 0.25, 0.2), 4.0);
-            }
-        }
                 println!("wreck: {:?} t {:.0} u {:.2} lane {} way {} {:.0} m/s, given {:.1}, is {:.1}, at {:.1}", car.kind, car.t, car.u, car.lane, car.way, car.speed, car.given.unwrap(), velocity.0, pos.0);
             }
             gravity.0 = 1.3;
@@ -1645,6 +1680,7 @@ fn traffic(
     let state = &mut player.2;
     state.draft += (draft - state.draft) * 0.03;
 
+    let limit = |t: f64| route::limit(route::along(t) / 1000.0);
     for (n, (entity, mut car, pos, mut rotation, mut velocity, mut spin, _)) in others.iter_mut().enumerate() {
         // Passed, and how closely?
         let ahead = (car.t - my_t) as f32 * my_speed.signum() > 0.0;
@@ -1680,7 +1716,6 @@ fn traffic(
                     *near = (gap, o.speed * car.way);
                 }
             }
-    let limit = |t: f64| route::limit(route::along(t) / 1000.0);
             (front, rear)
         };
         let free = |u: f32, before: f32| {

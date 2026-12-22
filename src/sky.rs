@@ -40,6 +40,11 @@ pub enum Mood {
 
 impl Mood {
     pub const ALL: [Mood; 3] = [Mood::Afternoon, Mood::Sunset, Mood::Rain];
+
+    /// How well the road holds.
+    pub fn grip(self) -> f32 {
+        if self == Mood::Rain { 0.86 } else { 1.0 }
+    }
 }
 
 /// A mood in numbers; colours are linear.
@@ -153,7 +158,7 @@ fn hang(
         return;
     }
     *done = Some(*mood);
-    commands.insert_resource(RoadGrip(if *mood == Mood::Rain { 0.86 } else { 1.0 }));
+    commands.insert_resource(RoadGrip(mood.grip()));
     let air = mood.air();
     let (sky, diffuse, specular) = bake(&air);
     let (sky, diffuse, specular) = (images.add(sky), images.add(diffuse), images.add(specular));

@@ -5,6 +5,7 @@
 use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude::*};
 
 use crate::{
+    autobahn::Road,
     car::{CarSpec, CarState},
     shapes::Shape,
     sky::Mood,
@@ -169,9 +170,9 @@ fn emit(
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut cars: Query<(&CarSpec, &CarState, &GlobalTransform, &LinearVelocity, &mut Emits)>,
     mood: Res<Mood>,
+    road: Option<Res<Road>>,
 ) {
     let dt = time.delta_secs();
-    let wet = *mood == Mood::Rain;
     if dt <= 0.0 {
         return;
     }
@@ -182,6 +183,8 @@ fn emit(
             continue;
         }
         let v = velocity.0;
+        // No spray where the rain doesn't get.
+        let wet = *mood == Mood::Rain && !road.as_ref().and_then(|r| r.roof(at)).is_some_and(|r| r.covers(at));
         for i in 0..4 {
             let wheel = &state.wheels[i];
             let slide = wheel.sliding(spec);
@@ -296,6 +299,7 @@ fn fly(
     mut meshes: ResMut<Assets<Mesh>>,
     mut blank: Local<bool>,
     mut eye_before: Local<Vec3>,
+    road: Option<Res<Road>>,
 ) {
     let dt = time.delta_secs();
     let particles = &mut *particles;
@@ -348,12 +352,14 @@ fn fly(
         let fall = Vec3::new(1.2, -11.0, 0.6);
         const BOX: Vec3 = Vec3::new(26.0, 12.0, 26.0);
         let t = time.elapsed_secs();
+        // In a tunnel one sees it only outside, before the mouth.
+        let roof = road.and_then(|r| r.roof(eye));
         for k in 0..420 {
             let r = |n: u32| textures::hash(k, n as i32, 911);
             let home = Vec3::new(r(0), r(1), r(2)) * BOX + fall * t;
             let at = eye + (home - eye).rem_euclid(BOX) - BOX / 2.0;
             let away = at - eye;
-            if away.dot(camera.forward().as_vec3()) < 0.8 {
+            if away.dot(camera.forward().as_vec3()) < 0.8 || roof.as_ref().is_some_and(|r| r.covers(at)) {
                 continue;
             }
             let along = (fall - moved) * 0.016;

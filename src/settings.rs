@@ -155,7 +155,9 @@ fn apply(
     for camera in &cameras {
         let mut camera = commands.entity(camera);
         camera.insert((Hdr, if quality == Quality::Low { Msaa::Off } else { Msaa::Sample4 }));
-        camera.insert(if quality == Quality::Low { ShadowFilteringMethod::Hardware2x2 } else { ShadowFilteringMethod::Gaussian });
+        // Not `Gaussian`: with it Intel's graphics hang after half a minute,
+        // and the game with them (UHD 620, Mesa 26.3).
+        camera.insert(ShadowFilteringMethod::Hardware2x2);
         if quality == Quality::Low {
             camera.insert(Fxaa::default());
         } else {

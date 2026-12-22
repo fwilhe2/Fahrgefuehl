@@ -3,7 +3,6 @@
 
 use bevy::{
     anti_alias::fxaa::Fxaa,
-    asset::io::embedded::EmbeddedAssetRegistry,
     camera::{CameraUpdateSystems, Hdr},
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     light::{cascade::Cascade, CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap, ShadowFilteringMethod, SimulationLightSystems},
@@ -13,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, race::{Race, Skill}, sky::Mood, sound::Muted};
+use crate::{game::Game, race::{Race, Skill}, shaders::Patched, sky::Mood, sound::Muted};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -57,9 +56,6 @@ pub struct SettingsPlugin;
 
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
-        // Our own version of the motion blur's shader, in place of Bevy's.
-        let path = std::path::Path::new("bevy_post_process/motion_blur/motion_blur.wesl");
-        app.world().resource::<EmbeddedAssetRegistry>().insert_asset(path.into(), path, include_bytes!("motion_blur.wesl"));
         app.add_systems(
             PostUpdate,
             steady_shadows
@@ -137,8 +133,13 @@ fn apply(
     cameras: Query<Entity, With<Camera3d>>,
     suns: Query<Entity, With<DirectionalLight>>,
     mut window: Single<&mut Window>,
+    patched: Res<Patched>,
     mut done: Local<Option<Graphics>>,
 ) {
+    let patched = patched.0;
+    if patched.is_none() {
+        return;
+    }
     if done.as_ref() == Some(&*graphics) || cameras.is_empty() || suns.is_empty() {
         return;
     }
@@ -155,9 +156,10 @@ fn apply(
     for camera in &cameras {
         let mut camera = commands.entity(camera);
         camera.insert((Hdr, if quality == Quality::Low { Msaa::Off } else { Msaa::Sample4 }));
-        // Not `Gaussian`: with it Intel's graphics hang after half a minute,
-        // and the game with them (UHD 620, Mesa 26.3).
-        camera.insert(ShadowFilteringMethod::Hardware2x2);
+        // `Gaussian` is a lighter filter of our own, see `shaders`; Bevy's
+        // hangs Intel's graphics.
+        let soft = quality != Quality::Low && patched == Some(true);
+        camera.insert(if soft { ShadowFilteringMethod::Gaussian } else { ShadowFilteringMethod::Hardware2x2 });
         if quality == Quality::Low {
             camera.insert(Fxaa::default());
         } else {

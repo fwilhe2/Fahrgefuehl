@@ -21,6 +21,7 @@ mod roadside;
 mod scenery;
 mod score;
 mod settings;
+mod shaders;
 mod shapes;
 mod sky;
 mod sound;
@@ -183,7 +184,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, landmarks::LandmarksPlugin))
+    .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
     .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
         track::spawn_ground(&mut commands);
         track::spawn_features(&mut commands);

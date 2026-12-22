@@ -168,6 +168,10 @@ at that x,z instead, here in front of the jump.
 `RACING_FPS=1` prints frames per second, the worst frame and the CPU time
 spent in physics, once a second.
 
+**"DeviceLost" and the game quits?** The graphics chip hung. `src/shaders.rs`
+keeps Bevy's shaders short enough for Intel's driver, which otherwise does
+that. To test on a laptop's Intel chip: `WGPU_ADAPTER_NAME=intel cargo run`.
+
 **Stutter to ~8 fps after 15–40 s?** Watch the `cpu … MHz` column of
 `RACING_FPS=1`. If it drops to about 200 MHz, the laptop's firmware is
 clamping the CPU because the charger can't supply what the CPU and the

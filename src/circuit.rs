@@ -536,6 +536,9 @@ pub fn bot_drives(
     }
 }
 
+/// Grip times gravity of the car the speed plan is made for.
+const PLANNED_GRIP: f32 = 1.75 * 1.5;
+
 /// How a driver takes the circuit.
 #[derive(Clone, Copy, Debug)]
 pub struct Aim {
@@ -593,7 +596,10 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
     let soon = circuit.wrap(i as isize + ((0.35 * speed) / STEP) as isize + 1);
     // Off the line the bends are tighter.
     let wide = 1.0 - 0.02 * aim.offset.abs().min(4.0);
-    let error = (circuit.plan[soon] * aim.pace * wide).min(aim.limit) - speed;
+    // The plan is for the car as it comes; one that holds less is driven
+    // slower into the bends: speed goes with the root of the grip.
+    let holds = (spec.grip * spec.gravity_scale / PLANNED_GRIP).min(1.0).sqrt();
+    let error = (circuit.plan[soon] * aim.pace * wide * holds).min(aim.limit) - speed;
     // A slower driver is slower on the straights too.
     let most = (1.0 - 2.2 * (1.0 - aim.pace)).clamp(0.4, 1.0);
     CarInput {

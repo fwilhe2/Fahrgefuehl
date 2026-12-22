@@ -121,6 +121,16 @@ fn toggles(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<ViewSettings>) 
     }
 }
 
+/// `RACING_EYE=x,y,z,x,y,z`: a camera that stands there and looks there.
+pub struct Fixed(Option<(Vec3, Vec3)>);
+
+impl Default for Fixed {
+    fn default() -> Self {
+        let numbers: Vec<f32> = std::env::var("RACING_EYE").unwrap_or_default().split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        Self((numbers.len() == 6).then(|| (Vec3::from_slice(&numbers), Vec3::from_slice(&numbers[3..]))))
+    }
+}
+
 pub fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
@@ -133,6 +143,7 @@ pub fn chase(
     mut kick: Local<f32>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
+    fixed: Local<Fixed>,
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
@@ -231,6 +242,10 @@ pub fn chase(
         cam_tf.translation = car_pos + Quat::from_rotation_y(-(1.0 - t) * 2.7) * behind * Vec3::new(1.0, 0.45 + 0.55 * t, 1.0);
         let look = car_pos.lerp(ahead, ((t - 0.8) * 5.0).clamp(0.0, 1.0));
         cam_tf.look_at(look + Vec3::Y * 0.4 * (1.0 - t), Vec3::Y);
+    }
+    if let Some((eye, look)) = fixed.0 {
+        *cam_tf = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        fov = 62.0;
     }
     // Shake: a few incommensurate sines, so it never repeats visibly.
     let amount = (shake.trauma * shake.trauma + 0.15 * shake.buzz) * settings.shake;

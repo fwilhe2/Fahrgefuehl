@@ -335,7 +335,7 @@ fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, r
     if drifts.total > 0.0 {
         lines.push(format!("drift  {:.0}", drifts.total));
     }
-    if bot.0 && race.phase != Phase::Finished {
+    if bot.0 && race.phase != Phase::Finished && std::env::var_os("RACING_DRIVE").is_none() {
         lines.push("bot driving (B)".into());
     }
     if tape.recording.is_some() {

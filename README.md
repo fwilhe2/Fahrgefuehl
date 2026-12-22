@@ -5,22 +5,48 @@ Bevy 0.20, avian3d for rigid bodies and collisions, our own ray-cast car
 model on top. Keyboard and gamepad.
 
 ```sh
-cargo run                         # drive; loads presets/sports.ron
+cargo run --release               # play; loads presets/sports.ron
 cargo run -- presets/other.ron    # drive another preset
 cargo run -- bench                # scripted manoeuvres, no window: the numbers to tune against
 RACING_TRACE=drift cargo run -- bench   # …and print one manoeuvre (drift, flick, liftoff) every 0.1 s
 cargo run -- bench-jump           # only the landings: drops, the ramp, the humps
 RACING_TRACE=jump cargo run -- bench-jump   # …every step of each landing (or humps: the run at 50 km/h)
-cargo run -- bench-wall           # only the wall glances
+cargo run -- bench-wall           # only the walls: glancing off, leaning on them
+cargo run -- bench-race           # races headless: finishing order, contacts, the cost of six cars
 cargo run -- bench-steer          # steering steps at speed: response, overshoot, letting go
 cargo run -- bench-lap            # the bot drives three laps of the circuit: lap times to compare tunings
 cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded drive, headless
 ```
 
-The car starts on the grid of the circuit: 2.6 km with a fast sweeper, a
-chicane, a hairpin, a crest and a banked 180°, walls on both sides, a lap
-timer with three sectors. `T` switches to the proving ground (runway,
-wall, slalom, skidpad, humps, jump) and back.
+![Racing in the afternoon](docs/afternoon.jpg)
+
+| | |
+|---|---|
+| ![Sunset](docs/sunset.jpg) | ![Rain](docs/rain.jpg) |
+
+## Playing
+
+The menu offers:
+
+- **Race**: five rivals, 1 to 9 laps, three strengths. They drive the same
+  car with the same physics, look for a way past, leave room, and draft.
+- **Time trial**: alone against the clock and the ghost of your best lap,
+  which is kept in `saves/`.
+- **Free drive**: the circuit alone; `T` switches to the proving ground
+  (runway, wall, slalom, skidpad, humps, jump) and back.
+
+The circuit is 2.6 km: a fast sweeper, a chicane, a hairpin, a crest and a
+banked 180°, walls on both sides, three timed sectors. It can be driven on
+a clear afternoon, at sunset or in the rain, which costs 14% of the grip.
+
+**Boost** is earned by drifting and by following closely (the word under
+the bar turns to DRAFT), and burns for four seconds. **Drifts** score
+points: more angle, more speed, and more the longer one lasts; touching a
+wall loses the one you are in. Off the road there is grass, with less grip
+and more drag, and the trees are solid.
+
+Graphics can be set to low, medium or high (about 6, 9 and 11 ms a frame
+on a Radeon 540 at 1280×720). Choices are kept in `saves/settings.ron`.
 
 ### Build dependencies on Linux
 
@@ -53,7 +79,11 @@ and run `cargo run` again.
 | Reverse | hold brake at a stop | hold left trigger at a stop |
 | Steer | A / D (arrows) | left stick |
 | Handbrake | Space | A (south) or right bumper |
-| Reset onto wheels | R | Y (north) or Select |
+| Boost | Shift | B (east) or left bumper |
+| Back on the road | R | Y (north) or Select |
+| Pause, menu | Esc | Start |
+| Menu | arrows, Enter, mouse | D-pad or stick, A |
+| Full screen | F11 | |
 | Camera (chase, far, hood) | C | |
 | Force gizmos | G | |
 | Tuning panel / telemetry | F1 / F2 | |
@@ -91,18 +121,36 @@ torque curve and automatic gearbox; drag and downforce. On top, the arcade layer
 Sound is synthesised from the car's state, nothing is loaded: engine from
 the revs and throttle, tyre squeal from sliding, wind and road from speed,
 thumps on bump-stop hits, crunch and scrape on walls. Pitch and volume are
-on the tuning panel. Skid marks and smoke come from sliding tyres; the
+on the tuning panel. Skid marks and smoke come from sliding tyres, dust
+from grass, spray from a wet road, sparks from walls, flames from the
+exhaust under boost; the
 camera shakes on knocks; the visual body leans a little more than the
 physics does; motion blur; the gamepad rumbles with sliding and knocks.
 
 Walls are glanced off: a hit costs speed by how steep it is and turns the
-car along the wall instead of spinning it.
+car along the wall instead of spinning it; leaning on one slides along it.
+
+## Looks
+
+Everything seen is made in code at startup; there are no model, texture or
+sound files. The sky (`src/sky.rs`) is worked out into a cube map, and
+blurred copies of it are the ambient light and the reflections. The land,
+the road, the walls and all that stands by them are meshes built from the
+circuit's centreline (`src/scenery.rs`, `src/roadside.rs`); the car is one
+smooth surface over a few curves (`src/bodywork.rs`).
 
 ## Checks without a window
 
 ```sh
 RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0.6" RACING_GIZMOS=1 cargo run
 ```
+
+Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
+`RACING_TOUR=dir` parks the car at the same nine places every time, takes
+a picture of each and prints what it costs the GPU. `RACING_MODE=race`
+(`trial`, `free`, `menu`) says what to start, `RACING_MOOD=sunset` and
+`RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`
+hides the instruments.
 
 `RACING_PANEL=1` opens both panels. `RACING_DRIVE=bot` lets the bot drive,
 `RACING_REPLAY=replays/drift-demo.ron` plays a recording, `RACING_SOUND=off`
@@ -118,4 +166,4 @@ clamping the CPU because the charger can't supply what the CPU and the
 discrete Radeon draw together. A USB-C charger that negotiates only 9 V
 (about 30 W, see `/sys/class/power_supply/ucsi-*/voltage_max`) does
 that. Use a 65 W (20 V) charger, or render on the Intel GPU:
-`WGPU_ADAPTER_NAME=intel cargo run`.
+`WGPU_ADAPTER_NAME=intel cargo run`. Lower graphics quality draws less, too.

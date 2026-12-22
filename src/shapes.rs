@@ -104,6 +104,28 @@ impl Shape {
         }
     }
 
+    /// An egg: a ball stretched to these half sizes.
+    pub fn egg(&mut self, at: Transform, half: Vec3, color: Vec3) {
+        const SIDES: u32 = 14;
+        const RINGS: u32 = 9;
+        let first = self.positions.len() as u32;
+        for r in 0..=RINGS {
+            let (y, out) = (std::f32::consts::PI * r as f32 / RINGS as f32).sin_cos();
+            for s in 0..=SIDES {
+                let (sin, cos) = (TAU * s as f32 / SIDES as f32).sin_cos();
+                let p = Vec3::new(cos * y, out, sin * y);
+                self.vertex(at.transform_point(p * half), at.rotation * (p / half).normalize_or(Vec3::Y), color, Vec2::ZERO);
+            }
+        }
+        for r in 0..RINGS {
+            for s in 0..SIDES {
+                let a = first + r * (SIDES + 1) + s;
+                let b = a + SIDES + 1;
+                self.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+            }
+        }
+    }
+
     pub fn mesh(self) -> Mesh {
         let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)

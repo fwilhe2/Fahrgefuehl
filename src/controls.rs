@@ -19,6 +19,7 @@ pub struct Controls {
     pub handbrake: f32,
     pub boost: f32,
     pub reset: bool,
+    pub jump: bool,
     pub gamepad: bool,
 }
 
@@ -120,6 +121,7 @@ pub fn read_input(
     keyboard.brake = approach(keyboard.brake, brake, tuning.key_pedal_rise, tuning.key_pedal_fall, dt);
     let handbrake = keys.pressed(KeyCode::Space) as i32 as f32;
     let mut reset = keys.just_pressed(KeyCode::KeyR);
+    let mut jump = keys.just_pressed(KeyCode::KeyF);
     if keys.just_pressed(KeyCode::KeyB) {
         bot.0 = !bot.0;
     }
@@ -139,6 +141,7 @@ pub fn read_input(
         pad.handbrake = hand as i32 as f32;
         pad.boost = (gamepad.pressed(GamepadButton::East) || gamepad.pressed(GamepadButton::LeftTrigger)) as i32 as f32;
         reset |= gamepad.just_pressed(GamepadButton::North) || gamepad.just_pressed(GamepadButton::Select);
+        jump |= gamepad.just_pressed(GamepadButton::West);
         pad.gamepad = pad.steer != 0.0 || pad.throttle > 0.0 || pad.brake > 0.0 || hand;
     }
 
@@ -150,10 +153,11 @@ pub fn read_input(
         handbrake: handbrake.max(pad.handbrake),
         boost: held(KeyCode::ShiftLeft, KeyCode::ShiftRight).max(pad.boost),
         reset: controls.reset || reset,
+        jump: controls.jump || jump,
         gamepad: if pad.gamepad { true } else if keyboard_used { false } else { controls.gamepad },
     };
     if let Some(auto) = autopilot.0 {
-        *controls = Controls { reset: controls.reset, gamepad: false, ..auto };
+        *controls = Controls { reset: controls.reset, jump: controls.jump, gamepad: false, ..auto };
     }
 }
 
@@ -165,6 +169,8 @@ fn hand_over(mut controls: ResMut<Controls>, mut cars: Query<&mut CarInput, With
         input.handbrake = controls.handbrake;
         input.boost = controls.boost;
         input.reset |= controls.reset;
+        input.jump |= controls.jump;
     }
     controls.reset = false;
+    controls.jump = false;
 }

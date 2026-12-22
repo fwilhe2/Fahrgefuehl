@@ -407,6 +407,8 @@ pub struct CarInput {
     pub boost: f32,
     /// Put the car back on its wheels; cleared once done.
     pub reset: bool,
+    /// Jump, where that is allowed (see `stunts`); cleared once done.
+    pub jump: bool,
 }
 
 /// The road's grip against a dry one's; without it, dry.

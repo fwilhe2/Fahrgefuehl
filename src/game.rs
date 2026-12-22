@@ -444,7 +444,7 @@ fn show(
             }
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
-                        Drifting and slipstreaming fill the boost.\n\
+                        Drifting and slipstreaming fill the boost.     F or pad X: jump\n\
                         F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
             root.spawn((
                 text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),

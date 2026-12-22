@@ -32,6 +32,11 @@ impl Level {
         matches!(self, Level::Track(_))
     }
 
+    /// Where the car can jump.
+    pub fn jumps(self) -> bool {
+        !self.is_track()
+    }
+
     /// Where a car starts.
     pub fn start(self, circuit: Option<&Circuit>) -> Transform {
         match self {

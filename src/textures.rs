@@ -87,6 +87,77 @@ pub fn tiling(size: usize, srgb: bool, mut pixel: impl FnMut(usize, usize) -> [f
     image
 }
 
+/// An image with holes, sides powers of two, and its mip chain. Halving
+/// thins out whatever is finer than a pixel, so each level's cover is
+/// raised until as much of it is solid as in the first: leaves stay leaves
+/// in the distance instead of vanishing.
+pub fn cutout(wide: usize, high: usize, mut level: Vec<[f32; 4]>) -> Image {
+    // Under the holes the image's mean colour, for the edges to mix with.
+    let mut mean = [0.0f32; 4];
+    for p in level.iter().filter(|p| p[3] > 0.5) {
+        for c in 0..4 {
+            mean[c] += p[c];
+        }
+    }
+    let mean = mean.map(|c| c / mean[3].max(1.0));
+    for p in &mut level {
+        if p[3] <= 0.0 {
+            *p = [mean[0], mean[1], mean[2], 0.0];
+        }
+    }
+    let solid = |level: &[[f32; 4]], gain: f32| level.iter().filter(|p| p[3] * gain > 0.5).count() as f32 / level.len() as f32;
+    let wanted = solid(&level, 1.0);
+    let (mut w, mut h) = (wide, high);
+    let mut data = Vec::with_capacity(wide * high * 6);
+    let mut levels = 0;
+    loop {
+        let (mut low, mut high_gain) = (1.0, 4.0);
+        if levels > 0 {
+            for _ in 0..10 {
+                let gain = (low + high_gain) / 2.0;
+                if solid(&level, gain) < wanted { low = gain } else { high_gain = gain }
+            }
+        }
+        for p in &level {
+            data.extend([p[0], p[1], p[2], p[3] * low].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+        }
+        levels += 1;
+        // Smaller than this, nothing is told apart any more.
+        if w.min(h) <= 4 {
+            break;
+        }
+        level = (0..(w / 2) * (h / 2))
+            .map(|i| {
+                let (x, y) = (2 * (i % (w / 2)), 2 * (i / (w / 2)));
+                let four = [level[y * w + x], level[y * w + x + 1], level[(y + 1) * w + x], level[(y + 1) * w + x + 1]];
+                // Colours count as much as they cover.
+                let cover: f32 = four.iter().map(|p| p[3]).sum();
+                let color = |c: usize| if cover > 0.0 { four.iter().map(|p| p[c] * p[3]).sum::<f32>() / cover } else { four[0][c] };
+                [color(0), color(1), color(2), cover / 4.0]
+            })
+            .collect();
+        (w, h) = (w / 2, h / 2);
+    }
+    let mut image = Image::new_uninit(
+        Extent3d { width: wide as u32, height: high as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 4,
+        ..default()
+    });
+    image
+}
+
 /// A repeating normal map from a height per pixel; `strength` is the
 /// height of 1 in pixels.
 pub fn normals(size: usize, strength: f32, height: impl Fn(usize, usize) -> f32) -> Image {

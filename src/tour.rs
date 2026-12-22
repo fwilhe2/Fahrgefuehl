@@ -43,6 +43,7 @@ const STOPS: &[Stop] = &[
     Stop { name: "8-above", at: Place::Lap(700.0), eye: Vec3::new(-60.0, 45.0, 120.0), look: Vec3::new(30.0, 0.0, -60.0) },
     Stop { name: "9-bridge", at: Place::Lap(215.0), eye: CHASE.0, look: CHASE.1 },
     Stop { name: "a-village", at: Place::Lap(560.0), eye: Vec3::new(0.0, 30.0, 0.0), look: Vec3::new(-60.0, 22.0, -60.0) },
+    Stop { name: "c-trees", at: Place::Lap(850.0), eye: Vec3::new(4.0, 2.2, -8.0), look: Vec3::new(-30.0, 5.0, -50.0) },
     Stop { name: "b-proving", at: Place::Proving(0.0, 0.0), eye: CHASE.0, look: CHASE.1 },
 ];
 

@@ -27,6 +27,7 @@ mod sound;
 mod textures;
 mod tour;
 mod track;
+mod trees;
 mod tuning;
 mod view;
 

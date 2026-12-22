@@ -142,7 +142,6 @@ pub fn chase(
         // Looking back, the road rushing by would drag the car's colour along.
         let shutter = if back { 0.0 } else { settings.motion_blur };
         blur.shutter_angle = shutter;
-        blur.samples = if shutter > 0.0 { 2 } else { 0 };
     }
 
     let forward = car_tf.rotation * Vec3::NEG_Z;

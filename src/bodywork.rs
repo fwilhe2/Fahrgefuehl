@@ -57,7 +57,7 @@ pub struct BodyworkPlugin;
 impl Plugin for BodyworkPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, (dress_cars, brake_lamps, underneath, headlights))
-            .add_systems(PostUpdate, place_wheels.before(TransformSystems::Propagate));
+            .add_systems(PostUpdate, (place_wheels, lay_shade).before(TransformSystems::Propagate));
     }
 }
 
@@ -359,13 +359,16 @@ fn body(spec: &CarSpec, stripes: Option<Vec3>) -> Parts {
     // Drawn on the uncut body, so they don't bend round the arches.
     let whole: (Along, Along) = (&|z, k| car.whole(z, k), &|z, k| slope(&|z, k| car.whole(z, k), z, k, 7.0));
     let mut mark = |z: (f32, f32), k: (f32, f32), color: Vec3| {
-        let (nz, nk) = (((z.1 - z.0) / 0.05).ceil() as usize, ((k.1 - k.0) / 0.2).ceil() as usize);
-        panel(&mut trim, whole, &steps(z.0, z.1, nz.max(1)), &steps(k.0, k.1, nk.max(1)), 0.003, color, &always);
+        // Bent where the body's own faces bend, so they never cut into it.
+        let bends = |all: &[f32], (a, b): (f32, f32)| -> Vec<f32> {
+            [a].into_iter().chain(all.iter().copied().filter(|v| *v > a + 1e-3 && *v < b - 1e-3)).chain([b]).collect()
+        };
+        panel(&mut trim, whole, &bends(&zs, z), &bends(&ks, k), 0.004, color, &always);
     };
     for z in [-0.60, 0.56] {
-        mark((z, z + 0.007), (0.7, 5.4), black);
+        mark((z, z + 0.012), (0.7, 5.4), black);
     }
-    mark((-0.60, 0.567), (0.68, 0.74), black);
+    mark((-0.60, 0.572), (0.66, 0.76), black);
     mark((0.36, 0.52), (3.75, 3.95), dark);
     // Skirts, bumper lips, the vent behind the door and one behind the front wheel.
     let (front, rear) = (car.front, car.rear);
@@ -377,12 +380,12 @@ fn body(spec: &CarSpec, stripes: Option<Vec3>) -> Parts {
     }
     mark((front + ARCH + 0.05, front + ARCH + 0.13), (1.6, 3.3), black);
     // Bonnet: its edges, and two outlets.
-    mark((-1.92, -0.92), (5.62, 5.66), black);
+    mark((-1.92, -0.92), (5.60, 5.66), black);
     for z in [-1.42, -1.34, -1.26] {
         mark((z, z + 0.045), (6.05, 6.5), black);
     }
     // Boot lid.
-    mark((1.80, 1.806), (5.5, 7.0), black);
+    mark((1.80, 1.818), (5.5, 7.0), black);
 
     // Lamps: dark housings with light in them.
     mark((-2.10, -1.76), (3.75, 5.05), black);
@@ -410,7 +413,7 @@ fn body(spec: &CarSpec, stripes: Option<Vec3>) -> Parts {
             face(&mut tail, 2.206, (a.min(b), a.max(b)), (y0, y1), Vec3::ONE);
         }
     }
-    face(&mut trim, 2.203, (-0.795, 0.795), (0.385, 0.565), dark);
+    face(&mut trim, 2.203, (-0.805, 0.805), (0.374, 0.565), dark);
     face(&mut trim, 2.206, (-0.26, 0.26), (0.60, 0.70), srgb(0.88, 0.88, 0.86));
     trim.text(Transform::from_xyz(0.0, 0.65 + car.road, 2.208), "FG-H 19", 0.065, black);
     face(&mut trim, 2.206, (-0.50, 0.50), (0.40, 0.50), black);
@@ -640,6 +643,28 @@ fn place_wheels(cars: Query<(&CarSpec, &CarState, &Children)>, mut wheels: Query
             transform.rotation = Quat::from_rotation_y(-wheel.steer);
             if look.turns {
                 transform.rotation *= Quat::from_rotation_x(-wheel.spin);
+            }
+        }
+    }
+}
+
+/// The shade lies on the road, wherever the body leans: on the plane
+/// through the four tyres' feet.
+fn lay_shade(cars: Query<(&CarState, &Children)>, mut shades: Query<&mut Transform, With<Underneath>>) {
+    for (state, children) in &cars {
+        if state.wheels.iter().any(|w| !w.grounded) {
+            continue;
+        }
+        let [fl, fr, rl, rr] = [0, 1, 2, 3].map(|i| state.wheels[i].contact);
+        let right = (fr + rr - fl - rl).normalize_or(Vec3::X);
+        let back = (rl + rr - fl - fr).normalize_or(Vec3::Z);
+        let up = back.cross(right).normalize_or(Vec3::Y);
+        let feet = (fl + fr + rl + rr) / 4.0;
+        for child in children.iter() {
+            if let Ok(mut shade) = shades.get_mut(child) {
+                // Under the body's middle, not the wheels'.
+                shade.translation = feet - back * (feet.z / back.z.max(0.5)) + up * 0.02;
+                shade.rotation = Quat::from_mat3(&Mat3::from_cols(up.cross(back), up, back));
             }
         }
     }

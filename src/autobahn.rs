@@ -34,6 +34,7 @@ use crate::{
     level::{self, Build, Level, Part},
     particles::{self, Stays},
     roadside::{self, Shines},
+    route::{self, HILLS, aside, forward, height, slant},
     scenery,
     shapes::{Shape, srgb},
     textures::{fbm, hash, noise},
@@ -57,33 +58,6 @@ const LINES: [f32; 2] = [1.35, 12.75];
 const SHOULDER: f32 = 14.4;
 const EDGE: f32 = 16.0;
 const RAIL: f32 = 16.7;
-
-/// Bends and hills: how wide each wave swings and how long it is (over 2π), m,
-/// and where it starts. Added up they never quite repeat.
-const BENDS: [(f64, f64, f64); 3] = [(230.0, 910.0, 0.3), (85.0, 430.0, 1.1), (600.0, 5300.0, 2.0)];
-const HILLS: [(f64, f64, f64); 3] = [(15.0, 720.0, 0.4), (6.0, 310.0, 2.2), (26.0, 4100.0, 5.0)];
-
-fn waves(waves: &[(f64, f64, f64)], t: f64) -> f64 {
-    waves.iter().map(|(high, long, phase)| high * (t / long + phase).sin()).sum()
-}
-
-/// How far aside the road is `t` metres along (the world's −z).
-fn aside(t: f64) -> f64 {
-    waves(&BENDS, t)
-}
-
-fn slant(t: f64) -> f64 {
-    BENDS.iter().map(|(high, long, phase)| high / long * (t / long + phase).cos()).sum()
-}
-
-fn height(t: f64) -> f64 {
-    waves(&HILLS, t)
-}
-
-/// Along the road, level.
-fn forward(t: f64) -> DVec3 {
-    DVec3::new(slant(t), 0.0, -1.0).normalize()
-}
 
 /// A point of the road in the world: `u` right of its middle.
 fn on_road(t: f64, u: f32) -> DVec3 {
@@ -435,10 +409,12 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
     };
     let kind = k.rem_euclid(12);
     for way in [1.0f32, -1.0] {
-        // Kilometre boards.
-        if k.rem_euclid(2) == 0 {
-            let at = facing(from + 20.0, way * 18.6, 0.0, way);
-            let text = format!("{:.1}", from.abs() / 1000.0);
+        // Kilometre boards, every 500 m along the road.
+        let first = (route::along(from) / 500.0).ceil() as i64;
+        let next = (route::along(from + PIECE) / 500.0).ceil() as i64;
+        for half in first..next {
+            let at = facing(route::at(500.0 * half as f64), way * 18.6, 0.0, way);
+            let text = format!("{:.1}", half.abs() as f64 / 2.0);
             things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
             things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
             things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
@@ -471,7 +447,7 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
             let leg = if way > 0.0 { k.div_euclid(LEG) + 1 } else { k.div_euclid(LEG) };
             for n in 0..2i64 {
                 let stop = leg + n * way as i64;
-                let far = ((stop * LEG - k).abs() as f64 * PIECE / 1000.0).round().max(1.0);
+                let far = ((route::along((stop * LEG) as f64 * PIECE) - route::along(t)).abs() / 1000.0).round().max(1.0);
                 let city = CITIES[stop.rem_euclid(CITIES.len() as i64) as usize];
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
@@ -833,7 +809,10 @@ struct Traffic {
 /// What came of the drive so far.
 #[derive(Resource, Default)]
 struct Trip {
-    driven: f32,
+    /// Along the road, as the boards beside it count, m.
+    driven: f64,
+    /// How far along the car was last time, m.
+    was: Option<f64>,
     fastest: f32,
     passed: u32,
     close: u32,
@@ -878,6 +857,7 @@ fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, game: Res<Game>) {
         return;
     }
     let lines = vec![
+        format!("km  {:.1}", trip.was.unwrap_or(0.0).abs() / 1000.0),
         format!("driven  {:.1} km", trip.driven / 1000.0),
         format!("top speed  {:.0} km/h", trip.fastest * 3.6),
         format!("overtaken  {}", trip.passed),
@@ -996,7 +976,10 @@ fn traffic(
     }
     let (my_t, my_u) = locate(road.world(player.0.0));
     let my_speed = player.1.0.dot(forward(my_t).as_vec3());
-    trip.driven += player.1.0.length() * dt;
+    let now = route::along(my_t);
+    // Set back on the road, or beside another, it has not driven there.
+    trip.driven += trip.was.map_or(0.0, |was| (now - was).abs()).min(5.0);
+    trip.was = Some(now);
     trip.fastest = trip.fastest.max(player.2.speed);
 
     struct Seen {
@@ -1263,6 +1246,9 @@ mod tests {
         let trip = app.world().resource::<Trip>();
         println!("{:.1} km, {} moves, top {:.0} km/h, passed {}, close {}", trip.driven / 1000.0, moves, trip.fastest * 3.6, trip.passed, trip.close);
         assert!(moves >= 2 && trip.driven > 5000.0 && trip.passed > 5);
+        // The boards beside the road and the trip agree.
+        let boards = trip.was.unwrap() - route::along(0.0);
+        assert!((trip.driven - boards).abs() < 20.0, "{} m driven, {boards} m by the boards", trip.driven);
     }
 
     /// Without the player's doing nobody crashes.

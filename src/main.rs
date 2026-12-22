@@ -21,6 +21,7 @@ mod playground;
 mod race;
 mod replay;
 mod roadside;
+mod route;
 mod scenery;
 mod score;
 mod settings;

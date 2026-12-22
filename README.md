@@ -17,6 +17,7 @@ cargo run -- bench-race-cost      # what the physics of six cars costs a step
 cargo run -- bench-brake          # full brakes, straight and in a turn: distance, g, how far it turns
 cargo run -- bench-steer          # steering steps at speed: response, overshoot, letting go
 cargo run -- bench-lap            # the bot drives three laps of the circuit: lap times to compare tunings
+cargo run -- bench-lap bergpass   # …of another one
 cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded drive, headless
 ```
 
@@ -34,10 +35,28 @@ The menu offers:
   car with the same physics, look for a way past, leave room, and draft.
 - **Time trial**: alone against the clock and the ghost of your best lap,
   which is kept in `saves/`.
-- **Free drive**: the circuit alone; `T` switches to the proving ground
-  (runway, wall, slalom, skidpad, humps, jump) and back.
+- **Free drive**: the circuit alone; on the Heimring `T` switches to the
+  proving ground (runway, wall, slalom, skidpad, humps, jump) and back.
+- **Stadium**: football with cars, two against two, three minutes. The
+  walls curve up from the pitch and can be driven on.
+- **Playground**: a kicker over a row of buses, a ski-jump, a loop, a
+  half-pipe, bowling, dominoes, bricks, barrels, wrecking balls.
+- **Autobahn**: endless, with traffic, trucks, signs and no speed limit
+  most of the way. It counts what you overtake, and how closely.
 
-The circuit is 2.6 km: a fast sweeper, a chicane, a hairpin, a crest and a
+In the stadium and the playground the car can jump, and dash in the air.
+
+There are five circuits:
+
+| | |
+|---|---|
+| Heimring | 2.6 km, a bit of everything |
+| Hochoval | 2.4 km, two long straights and two banked bends |
+| Bergpass | 4.0 km, 78 m up the mountain by hairpins and down again |
+| Achterbahn | 2.4 km, a figure of eight on pillars, over itself |
+| Kurvenkeller | 1.9 km, hardly a straight in it |
+
+The Heimring is 2.6 km: a fast sweeper, a chicane, a hairpin, a crest and a
 banked 180°, walls on both sides, three timed sectors. It can be driven on
 a clear afternoon, at sunset or in the rain, which costs 14% of the grip.
 
@@ -89,10 +108,12 @@ and run `cargo run` again.
 | Menu | arrows, Enter, mouse | D-pad or stick, A |
 | Full screen | F11 | |
 | Camera (chase, far, hood) | C | |
+| Jump, then dash (stadium, playground) | F, F again | X (west), again |
+| Ball camera on and off (stadium) | V | D-pad up |
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Tuning panel / telemetry | F1 / F2 | |
-| Circuit / proving ground | T | |
+| Circuit / proving ground (Heimring) | T | |
 | Let the bot drive | B | |
 | Record a drive / replay it | F5 / F6 | |
 | Mute | M | |
@@ -145,6 +166,21 @@ the road, the walls and all that stands by them are meshes built from the
 circuit's centreline (`src/scenery.rs`, `src/roadside.rs`); the car is one
 smooth surface over a few curves (`src/bodywork.rs`).
 
+## Places, and how large they can be
+
+`src/level.rs` changes one place for another. A circuit is a list of points
+in `src/tracks.rs`: add an entry and it is in the menu, with its walls,
+racing line, land and map.
+
+Positions are 32-bit floats, exact to a millimetre up to about 8 km from the
+origin; the land round a circuit is 7 km square. So a circuit fits as it
+is, up to some 10 km of road.
+
+The autobahn (`src/autobahn.rs`) has no end: its course is a formula, pieces
+of 256 m are worked out in the background ahead of the car and dropped
+behind it, and the world is moved back to the origin every few kilometres,
+with the whole journey counted in 64 bits.
+
 ## Checks without a window
 
 ```sh
@@ -154,7 +190,8 @@ RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0
 Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
 a picture of each and prints what it costs the GPU. `RACING_MODE=race`
-(`trial`, `free`, `menu`) says what to start, `RACING_MOOD=sunset` and
+(`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
+circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`
 hides the instruments. `RACING_KEYS="1:Enter,9:KeyW+30"`
 presses keys at those seconds, to walk through menus and races from a
@@ -164,6 +201,8 @@ script.
 `RACING_REPLAY=replays/drift-demo.ron` plays a recording, `RACING_SOUND=off`
 keeps it quiet (screenshot runs are always quiet). `RACING_START=-110,-20` starts the car
 at that x,z instead, here in front of the jump.
+`RACING_EYE=x,y,z,x,y,z` puts the camera at the first place, looking at
+the second.
 
 `RACING_FPS=1` prints frames per second, the worst frame and the CPU time
 spent in physics, once a second.

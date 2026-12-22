@@ -20,6 +20,7 @@ pub enum Level {
     Track(usize),
     Playground,
     Stadium,
+    Autobahn,
 }
 
 impl Level {
@@ -28,6 +29,7 @@ impl Level {
         match name {
             "playground" => Some(Level::Playground),
             "stadium" => Some(Level::Stadium),
+            "autobahn" => Some(Level::Autobahn),
             _ => TRACKS.iter().position(|t| t.key == name).map(Level::Track),
         }
     }
@@ -47,6 +49,7 @@ impl Level {
             Level::Track(_) => circuit.map_or(Transform::from_xyz(0.0, 0.8, 0.0), Circuit::grid),
             Level::Playground => crate::playground::START,
             Level::Stadium => crate::stadium::START,
+            Level::Autobahn => crate::autobahn::start(),
         }
     }
 }
@@ -85,6 +88,7 @@ pub fn load(world: &mut World, level: Level, anew: bool) {
     }
     world.remove_resource::<Circuit>();
     world.remove_resource::<Flats>();
+    world.remove_resource::<crate::autobahn::Road>();
     crate::juice::wipe(world);
 
     let before: EntityHashSet = roots(world).collect();
@@ -109,6 +113,7 @@ pub fn load(world: &mut World, level: Level, anew: bool) {
             track::spawn_ground(&mut world.commands(), true);
             world.insert_resource(Flats::pad(crate::stadium::PAD));
         }
+        Level::Autobahn => {}
     }
     world.flush();
     world.run_schedule(Build);

@@ -52,6 +52,19 @@ struct Emits {
     pop: f32,
 }
 
+/// Drawn where its mesh says, wherever the world's origin is.
+#[derive(Component)]
+pub struct Stays;
+
+/// The world has moved by −`delta` (see `autobahn`).
+pub fn shift(world: &mut World, delta: Vec3) {
+    if let Some(mut particles) = world.get_resource_mut::<Particles>() {
+        for p in &mut particles.all {
+            p.at -= delta;
+        }
+    }
+}
+
 pub struct ParticlePlugin;
 
 impl Plugin for ParticlePlugin {
@@ -73,7 +86,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     };
     let (smoke, glow) = (meshes.add(empty()), meshes.add(empty()));
     for (mesh, material) in [(smoke.clone(), material(puff, AlphaMode::Blend)), (glow.clone(), material(spot, AlphaMode::Add))] {
-        commands.spawn((Name::new("Particles"), Mesh3d(mesh), MeshMaterial3d(materials.add(material)), Transform::default(), NoFrustumCulling, NotShadowCaster));
+        commands.spawn((Stays, Name::new("Particles"), Mesh3d(mesh), MeshMaterial3d(materials.add(material)), Transform::default(), NoFrustumCulling, NotShadowCaster));
     }
     commands.insert_resource(Particles { all: Vec::new(), seed: 1, smoke, glow });
 }

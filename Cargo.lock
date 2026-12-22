@@ -2789,6 +2789,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_egui",
+ "bevy_transform_interpolation",
  "ron",
  "serde",
 ]

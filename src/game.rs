@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 
 use crate::{
+    autobahn,
     bodywork::Livery,
     circuit::{Circuit, clock},
     controls::{Bot, Controls, Player},
@@ -28,6 +29,7 @@ pub enum Mode {
     Free,
     Playground,
     Stadium,
+    Autobahn,
 }
 
 impl Mode {
@@ -38,6 +40,7 @@ impl Mode {
             Mode::Race | Mode::TimeTrial | Mode::Free => Level::Track(track),
             Mode::Playground => Level::Playground,
             Mode::Stadium => Level::Stadium,
+            Mode::Autobahn => Level::Autobahn,
         }
     }
 }
@@ -99,6 +102,7 @@ impl Plugin for GamePlugin {
             Ok("free") => Mode::Free,
             _ if level == Some(Level::Playground) => Mode::Playground,
             _ if level == Some(Level::Stadium) => Mode::Stadium,
+            _ if level == Some(Level::Autobahn) => Mode::Autobahn,
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
@@ -158,6 +162,8 @@ fn enter(world: &mut World, mut frames: Local<u32>, mut been: Local<bool>) {
         let circuit = world.get_resource::<Circuit>();
         match circuit {
             Some(circuit) if mode == Mode::Menu => circuit.along(-13.0),
+            // Wherever along it one was.
+            None if mode == Mode::Menu && level == Level::Autobahn => autobahn::lay_by(world, player),
             _ => level.start(circuit),
         }
     };
@@ -189,6 +195,7 @@ enum Item {
     Track,
     Playground,
     Stadium,
+    Autobahn,
     Rivals,
     Laps,
     Paint,
@@ -202,7 +209,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
@@ -228,6 +235,7 @@ impl Item {
             Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
             Item::Playground => "Playground".into(),
             Item::Stadium => "Stadium: car football".into(),
+            Item::Autobahn => "Autobahn: endless".into(),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
@@ -344,6 +352,7 @@ fn choose(
             Item::Free => wanted.0 = Some(Mode::Free),
             Item::Playground => wanted.0 = Some(Mode::Playground),
             Item::Stadium => wanted.0 = Some(Mode::Stadium),
+            Item::Autobahn => wanted.0 = Some(Mode::Autobahn),
             Item::Resume => {
                 game.paused = false;
                 clock.unpause();
@@ -557,7 +566,7 @@ mod tests {
 
     #[test]
     fn the_menu_picks_what_it_says() {
-        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free), (6, Mode::Stadium), (7, Mode::Playground)] {
+        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free), (6, Mode::Stadium), (7, Mode::Playground), (8, Mode::Autobahn)] {
             let mut app = app(Mode::Menu);
             for _ in 0..downs {
                 press(&mut app, KeyCode::ArrowDown);

@@ -1,0 +1,1292 @@
+//! An autobahn without an end: three lanes and a hard shoulder each way,
+//! no speed limit, and other people on it.
+//!
+//! Where the road goes is a formula of how far along it is, so any piece of
+//! it can be built from nothing but its number, and is the same each time.
+//! Pieces are built on other threads ahead of the car and dropped behind
+//! it. So that they can go on for ever, the world has a floating origin, as
+//! in tranquility: `f32` is only good to a millimetre for some kilometres,
+//! so what is drawn and simulated never strays far from zero. [`Road`] says
+//! in `f64` where that zero is, and whenever the car has gone two
+//! kilometres from it everything is moved back at once, bodies, camera and
+//! marks on the road alike, between two steps of the physics.
+
+use std::{collections::HashMap, f32::consts::{FRAC_PI_2, TAU}};
+
+use avian3d::prelude::*;
+use bevy::{
+    ecs::system::SystemParam,
+    light::NotShadowCaster,
+    math::{DVec2, DVec3},
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+};
+use bevy_transform_interpolation::TranslationEasingState;
+
+use crate::{
+    car::{CarInput, CarSpec, CarState, Layer, Meadow, drive, reset_cars},
+    circuit::steer_to,
+    controls::{Bot, Player},
+    game::{Banner, Game, Mode},
+    hud::Notes,
+    juice,
+    landmarks::{self, Rotor},
+    level::{self, Build, Level, Part},
+    particles::{self, Stays},
+    roadside::{self, Shines},
+    scenery,
+    shapes::{Shape, srgb},
+    textures::{fbm, hash, noise},
+    trees::{self, Growth},
+};
+
+/// How long a piece of road is, m; how many there are ahead and behind.
+const PIECE: f64 = 256.0;
+const AHEAD: i64 = 15;
+const BEHIND: i64 = 3;
+/// The car may be this far from the origin before it moves, m; it moves in
+/// multiples of `GRAIN`, which textures repeat in.
+const LEASH: f32 = 2048.0;
+const GRAIN: f64 = 256.0;
+
+/// The lanes' middles from the road's middle, left to right, m; the paint
+/// between and beside them; the hard shoulder; the asphalt's edge; the rail.
+const LANES: [f32; 3] = [3.3, 7.05, 10.8];
+const DASHES: [f32; 2] = [5.17, 8.92];
+const LINES: [f32; 2] = [1.35, 12.75];
+const SHOULDER: f32 = 14.4;
+const EDGE: f32 = 16.0;
+const RAIL: f32 = 16.7;
+
+/// Bends and hills: how wide each wave swings and how long it is (over 2π), m,
+/// and where it starts. Added up they never quite repeat.
+const BENDS: [(f64, f64, f64); 3] = [(230.0, 910.0, 0.3), (85.0, 430.0, 1.1), (600.0, 5300.0, 2.0)];
+const HILLS: [(f64, f64, f64); 3] = [(15.0, 720.0, 0.4), (6.0, 310.0, 2.2), (26.0, 4100.0, 5.0)];
+
+fn waves(waves: &[(f64, f64, f64)], t: f64) -> f64 {
+    waves.iter().map(|(high, long, phase)| high * (t / long + phase).sin()).sum()
+}
+
+/// How far aside the road is `t` metres along (the world's −z).
+fn aside(t: f64) -> f64 {
+    waves(&BENDS, t)
+}
+
+fn slant(t: f64) -> f64 {
+    BENDS.iter().map(|(high, long, phase)| high / long * (t / long + phase).cos()).sum()
+}
+
+fn height(t: f64) -> f64 {
+    waves(&HILLS, t)
+}
+
+/// Along the road, level.
+fn forward(t: f64) -> DVec3 {
+    DVec3::new(slant(t), 0.0, -1.0).normalize()
+}
+
+/// A point of the road in the world: `u` right of its middle.
+fn on_road(t: f64, u: f32) -> DVec3 {
+    let f = forward(t);
+    DVec3::new(aside(t), height(t), -t) + f.cross(DVec3::Y) * u as f64
+}
+
+/// How far along and how far right of the middle a place in the world is.
+fn locate(world: DVec3) -> (f64, f32) {
+    let mut t = -world.z;
+    // The road slants: a few steps to the point straight across.
+    for _ in 0..4 {
+        t += (world - on_road(t, 0.0)).with_y(0.0).dot(forward(t)) / (1.0 + slant(t).powi(2)).sqrt();
+    }
+    (t, (world - on_road(t, 0.0)).dot(forward(t).cross(DVec3::Y)) as f32)
+}
+
+/// The land beside the road: `u` metres right of it (measured square to
+/// it), on the row `t`. Returns the place's x, too.
+fn land(t: f64, u: f32) -> (f64, f32) {
+    let slant = slant(t);
+    let s = (1.0 + slant * slant).sqrt();
+    let x = aside(t) + u as f64 * s;
+    let across = height(t + (u as f64).clamp(-150.0, 150.0) * slant / s) as f32;
+    let d = u.abs();
+    let (_, long, phase) = HILLS[2];
+    let slow = (HILLS[2].0 * (t / long + phase).sin()) as f32;
+    let p = Vec2::new(x as f32, -t as f32);
+    let rolling = fbm(p.x / 330.0, p.y / 330.0, 0, 3, 41);
+    let ridge = 1.0 - (2.0 * fbm(p.x / 1300.0 + 9.0, p.y / 1300.0, 0, 4, 77) - 1.0).abs();
+    let wild = slow + 52.0 * (rolling - 0.42) + 210.0 * smoothstep(500.0, 1800.0, d) * ridge.powi(3);
+    // Just under the asphalt, a shallow ditch, then away into the country.
+    let side = across - 0.35 - 0.9 * smoothstep(17.5, 23.0, d) + 0.8 * smoothstep(25.0, 34.0, d);
+    (x, side + (wild - side) * smoothstep(32.0, 260.0, d))
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where the render's and the physics' zero is in the world (x and z), and
+/// the pieces of road there are now.
+#[derive(Resource, Default)]
+pub struct Road {
+    pub origin: DVec2,
+    pieces: HashMap<i64, Piece>,
+}
+
+enum Piece {
+    Building(Task<Plan>),
+    Here(Vec<Entity>),
+}
+
+impl Road {
+    fn world(&self, at: Vec3) -> DVec3 {
+        at.as_dvec3() + self.zero()
+    }
+
+    fn zero(&self) -> DVec3 {
+        DVec3::new(self.origin.x, 0.0, self.origin.y)
+    }
+
+    fn local(&self, world: DVec3) -> Vec3 {
+        (world - self.zero()).as_vec3()
+    }
+}
+
+/// On the hard shoulder at the very start.
+pub fn start() -> Transform {
+    pose(&Road::default(), 0.0, SHOULDER, 1.0)
+}
+
+/// On the hard shoulder beside where the car is.
+pub fn lay_by(world: &World, car: Entity) -> Transform {
+    let (Some(road), Some(at)) = (world.get_resource::<Road>(), world.get::<Position>(car)) else { return start() };
+    let (t, u) = locate(road.world(at.0));
+    let way = if u < 0.0 { -1.0 } else { 1.0 };
+    pose(road, t, way * SHOULDER, way)
+}
+
+fn pose(road: &Road, t: f64, u: f32, way: f32) -> Transform {
+    let at = road.local(on_road(t, u)) + Vec3::Y * 0.7;
+    Transform::from_translation(at).looking_to(forward(t).as_vec3() * way, Vec3::Y)
+}
+
+/// A piece of road worked out: shapes and colliders, from its anchor.
+struct Plan {
+    anchor: DVec3,
+    asphalt: Shape,
+    paint: Shape,
+    land: Shape,
+    things: Shape,
+    trees: Growth,
+    turbines: Vec<(Vec3, Quat)>,
+    solid: Collider,
+    rails: Collider,
+    ground: Collider,
+    trunks: Vec<(Vec3, Quat, Collider)>,
+}
+
+/// Works out piece `k`. Depends on nothing else.
+fn plan(k: i64) -> Plan {
+    let from = k as f64 * PIECE;
+    // On a grid the grass repeats on.
+    let anchor = DVec3::new((aside(from + PIECE / 2.0) / 8.0).round() * 8.0, 0.0, -from);
+    let local = |p: DVec3| (p - anchor).as_vec3();
+    let road = |t: f64, u: f32, lift: f32| local(on_road(t, u)) + Vec3::Y * lift;
+    let r = |n: i32| hash(n, k as i32, 501);
+
+    // Asphalt, with the wheels' dark tracks in the lanes.
+    const ROWS: usize = 32;
+    let at = |row: usize| from + PIECE * row as f64 / ROWS as f64;
+    let mut asphalt = Shape::default();
+    let across: Vec<f32> = (0..=40).map(|c| (c as f32 / 40.0 - 0.5) * 2.0 * EDGE).collect();
+    let rows: Vec<_> = (0..=ROWS)
+        .map(|row| {
+            let t = at(row);
+            across
+                .iter()
+                .map(|&u| {
+                    let patch = 0.90 + 0.22 * (fbm(u * 0.2, (t * 0.03) as f32, 0, 3, 61) - 0.5);
+                    let worn = LANES.iter().map(|l| (-(((u.abs() - l).abs() - 0.8) / 0.5).powi(2)).exp()).fold(0.0, f32::max);
+                    let shade = patch * (1.0 - 0.16 * worn) * if u.abs() > LINES[1] { 1.10 } else { 1.0 };
+                    (road(t, u, 0.0), Vec3::splat(shade), Vec2::new(u / 5.0, 52.0 * row as f32 / ROWS as f32))
+                })
+                .collect()
+        })
+        .collect();
+    asphalt.ribbon(&rows, false);
+
+    let mut paint = Shape::default();
+    let white = srgb(0.93, 0.93, 0.90);
+    let mut stripe = |t0: f64, t1: f64, u: f32, wide: f32| {
+        let steps = ((t1 - t0) / 8.0).ceil().max(1.0) as usize;
+        let rows: Vec<_> = (0..=steps)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * i as f64 / steps as f64;
+                let v = ((t - from) / 2.0) as f32;
+                vec![(road(t, u - wide / 2.0, 0.014), white, Vec2::new(0.0, v)), (road(t, u + wide / 2.0, 0.014), white, Vec2::new(wide, v))]
+            })
+            .collect();
+        paint.ribbon(&rows, false);
+    };
+    for side in [-1.0f32, 1.0] {
+        for u in LINES {
+            stripe(from, from + PIECE, side * u, 0.30);
+        }
+        for u in DASHES {
+            for d in 0..16 {
+                let t = from + 16.0 * d as f64;
+                stripe(t, t + 5.5, side * u, 0.15);
+            }
+        }
+    }
+
+    // The land, in rows of ever wider cells to both sides.
+    const FIELDS: usize = 16;
+    const COLUMNS: [f32; 16] = [15.6, 17.5, 20.0, 23.5, 28.0, 36.0, 50.0, 72.0, 105.0, 150.0, 215.0, 310.0, 450.0, 660.0, 980.0, 1500.0];
+    let mut ground = Shape::default();
+    let (dry, green, dark) = (srgb(0.55, 0.52, 0.33), srgb(0.38, 0.44, 0.22), srgb(0.21, 0.27, 0.15));
+    for side in [-1.0f32, 1.0] {
+        let first = ground.positions.len() as u32;
+        for row in 0..=FIELDS {
+            let t = from + PIECE * row as f64 / FIELDS as f64;
+            for u in COLUMNS {
+                let (x, y) = land(t, side * u);
+                // The slope, from neighbours: the same seen from either piece.
+                let along = land(t + 8.0, side * u);
+                let back = land(t - 8.0, side * u);
+                let next = land(t, side * (u * 1.1));
+                let e = Vec3::new((along.0 - back.0) as f32, along.1 - back.1, -16.0);
+                let f = Vec3::new((next.0 - x) as f32, next.1 - y, 0.0);
+                let normal = (f.cross(e) * side).normalize_or(Vec3::Y);
+                let p = Vec2::new(x as f32, -t as f32);
+                let (crop, much) = scenery::field(p, (u - 20.0).max(0.0));
+                let shade = 0.75 * smoothstep(0.5, 0.62, scenery::wood(p)) * smoothstep(24.0, 40.0, u);
+                let color = dry.lerp(green, smoothstep(0.25, 0.65, scenery::lush(p))).lerp(crop, much).lerp(dark, shade);
+                let q = local(DVec3::new(x, y as f64, -t));
+                ground.vertex(q, normal, color, q.xz() / 8.0);
+            }
+        }
+        let w = COLUMNS.len() as u32;
+        for row in 0..FIELDS as u32 {
+            for c in 0..w - 1 {
+                let i = first + row * w + c;
+                let j = i + w;
+                let quad = [[i, i + 1, j], [i + 1, j + 1, j]];
+                for [a, b, c] in quad {
+                    ground.indices.extend(if side > 0.0 { [a, b, c] } else { [a, c, b] });
+                }
+            }
+        }
+    }
+
+    // The barrier in the middle and the rails outside. Their colliders
+    // reach past the piece and bend away, so that nothing catches on ends.
+    let mut things = Shape::default();
+    let (concrete, steel) = (srgb(0.70, 0.69, 0.66), srgb(0.62, 0.65, 0.68));
+    let (mut corners, mut faces) = (Vec::new(), Vec::new());
+    for side in [-1.0f32, 1.0] {
+        let profile = [(0.33, 0.0), (0.28, 0.12), (0.14, 0.42), (0.10, 0.95), (0.0, 0.95)];
+        for pair in profile.windows(2) {
+            let rows: Vec<_> = (0..=ROWS)
+                .map(|row| {
+                    let p = |(u, y): (f32, f32)| (road(at(row), side * u, y), concrete * if y < 0.3 { 0.8 } else { 1.0 }, Vec2::ZERO);
+                    if side > 0.0 { vec![p(pair[1]), p(pair[0])] } else { vec![p(pair[0]), p(pair[1])] }
+                })
+                .collect();
+            things.ribbon(&rows, false);
+        }
+        // The rail: a pressed beam on posts.
+        let beam = [(0.0, 0.48), (0.05, 0.54), (0.05, 0.60), (0.0, 0.66), (0.05, 0.72), (0.05, 0.78), (0.0, 0.84)];
+        for pair in beam.windows(2) {
+            for back in [false, true] {
+                let rows: Vec<_> = (0..=ROWS)
+                    .map(|row| {
+                        let p = |(u, y): (f32, f32)| (road(at(row), side * (RAIL + u + if back { 0.02 } else { 0.0 }), y - 0.1), steel * (0.75 + 4.0 * u), Vec2::ZERO);
+                        if (side > 0.0) != back { vec![p(pair[0]), p(pair[1])] } else { vec![p(pair[1]), p(pair[0])] }
+                    })
+                    .collect();
+                things.ribbon(&rows, false);
+            }
+        }
+        for post in 0..64 {
+            let t = from + 4.0 * post as f64;
+            let turn = Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+            things.cuboid(Transform::from_translation(road(t, side * (RAIL + 0.12), 0.1)).with_rotation(turn), Vec3::new(0.10, 1.2, 0.12), steel * 0.7);
+        }
+        // Delineators: white, a slanted black band, a reflector.
+        for post in 0..5 {
+            let t = from + PIECE * (post as f64 + 0.5) / 5.0;
+            let turn = Transform::default().looking_to(forward(t).as_vec3() * side, Vec3::Y).rotation;
+            let at = Transform::from_translation(road(t, side * 18.1, -0.3)).with_rotation(turn);
+            things.cuboid(at * Transform::from_xyz(0.0, 0.55, 0.0), Vec3::new(0.13, 1.1, 0.10), white);
+            things.cuboid(at * Transform::from_xyz(0.0, 0.95, 0.0), Vec3::new(0.135, 0.22, 0.105), srgb(0.05, 0.05, 0.05));
+            things.cuboid(at * Transform::from_xyz(0.0, 0.95, 0.0), Vec3::new(0.05, 0.17, 0.12), srgb(1.0, 0.75, 0.2) * 1.6);
+        }
+        // Which side of it the road is on, where it stands, how high it is.
+        for (u, high, toward) in [(side * 0.33, 1.0, side), (side * RAIL, 0.9, -side)] {
+            let first = corners.len() as u32;
+            let last = ROWS as i32 + 1;
+            for row in -1..=last {
+                let end = row == -1 || row == last;
+                let t = match row {
+                    -1 => from - 2.0,
+                    r if r == last => from + PIECE + 2.0,
+                    r => at(r as usize),
+                };
+                let u = u - if end { toward * 0.25 } else { 0.0 };
+                corners.extend([road(t, u, -0.6), road(t, u, high)]);
+            }
+            for i in 0..(last + 1) as u32 {
+                let (a, b) = (first + 2 * i, first + 2 * i + 2);
+                let quad = [[a, a + 1, b], [b, a + 1, b + 1]];
+                // Facing the road.
+                faces.extend(if toward > 0.0 { quad.map(|[x, y, z]| [x, z, y]) } else { quad });
+            }
+        }
+    }
+
+    furnish(k, from, &road, &r, &mut things);
+
+    // Woods and single trees, by cells of the world: near ones close
+    // together, far ones loosely.
+    let mut trees = Growth::default();
+    let mut trunks = Vec::new();
+    for (side, low, high, near) in [(13.0f64, 25.0f32, 230.0f32, true), (34.0, 230.0, 900.0, false)] {
+        let (j0, j1) = ((from / side).ceil() as i64, ((from + PIECE) / side).ceil() as i64);
+        for j in j0..j1 {
+            let middle = aside(j as f64 * side);
+            let reach = high as f64 * 1.2;
+            for i in ((middle - reach) / side) as i64..((middle + reach) / side) as i64 {
+                let (a, b) = (i as i32, j as i32);
+                let r = |n: u32| hash(a, b, 700 + n + 50 * near as u32);
+                let (x, t) = ((i as f64 + 0.8 * r(0) as f64) * side, (j as f64 + 0.8 * r(1) as f64) * side);
+                let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
+                let p = Vec2::new(x as f32, -t as f32);
+                let here = if scenery::wood(p) > 0.54 { r(2) < 0.8 } else { r(2) < 0.03 };
+                if !here || !(low..high).contains(&u.abs()) || clearing(k, u) {
+                    continue;
+                }
+                let at = local(DVec3::new(x, land(t, u).1 as f64 - 0.1, -t));
+                let fir = noise(p.x / 120.0, p.y / 120.0, 0, 55) > 0.55 + 0.2 * (r(3) - 0.5);
+                let tall = if fir { 9.0 + 9.0 * r(4) } else { 8.0 + 6.5 * r(4) };
+                trees::tree(&mut trees, at, tall, fir, (hash(a, b, 777) * 60_000.0) as u32, u.abs() < 36.0, 2);
+                if u.abs() < 90.0 {
+                    trunks.push((at + Vec3::Y * 1.5, Quat::IDENTITY, Collider::cylinder(0.32, 4.0)));
+                }
+            }
+        }
+    }
+
+    let mut turbines = Vec::new();
+    if k.rem_euclid(5) == 2 {
+        for n in 0..3 {
+            let u = (420.0 + 260.0 * r(20 + n)) * if r(23) > 0.5 { 1.0 } else { -1.0 };
+            let t = from + PIECE * (n as f64 + 0.5) / 3.0;
+            let (x, y) = land(t, u);
+            let foot = local(DVec3::new(x, y as f64 - 2.0, -t));
+            let turn = Quat::from_rotation_y(0.5 + 0.2 * r(24));
+            landmarks::tower(&mut things, foot, turn);
+            turbines.push((foot + landmarks::hub(turn), turn * Quat::from_rotation_z(n as f32)));
+        }
+    }
+
+    let points = |shape: &Shape| shape.positions.iter().map(|p| Vec3::from_array(*p)).collect::<Vec<_>>();
+    let triangles = |shape: &Shape| shape.indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect::<Vec<_>>();
+    // What is driven on: the two edges are enough, it is level across.
+    let deck: Vec<Vec3> = (0..=ROWS).flat_map(|row| [road(at(row), -EDGE - 1.0, 0.0), road(at(row), EDGE + 1.0, 0.0)]).collect();
+    let deck_faces = (0..ROWS as u32).flat_map(|i| [[2 * i, 2 * i + 1, 2 * i + 2], [2 * i + 1, 2 * i + 3, 2 * i + 2]]).collect();
+    Plan {
+        anchor,
+        solid: Collider::trimesh(deck, deck_faces),
+        rails: Collider::trimesh_with_config(corners, faces, TrimeshFlags::FIX_INTERNAL_EDGES),
+        ground: Collider::trimesh(points(&ground), triangles(&ground)),
+        asphalt,
+        paint,
+        land: ground,
+        things,
+        trees,
+        turbines,
+        trunks,
+    }
+}
+
+/// Where a village stands: which side, if any.
+fn village(k: i64) -> Option<f32> {
+    (k.rem_euclid(11) == 6).then(|| if hash(1, k as i32, 502) > 0.5 { 1.0 } else { -1.0 })
+}
+
+/// Nothing grows here.
+fn clearing(k: i64, u: f32) -> bool {
+    let bridge = k.rem_euclid(9) == 4 && u.abs() < 80.0;
+    bridge || village(k).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
+}
+
+const CITIES: [&str; 8] = ["LEIPZIG", "NÜRNBERG", "MÜNCHEN", "STUTTGART", "KASSEL", "HANNOVER", "HAMBURG", "BERLIN"];
+/// How many pieces it is from one city to the next.
+const LEG: i64 = 80;
+
+/// Signs, bridges, noise walls, villages: what piece `k` has beside and
+/// over it.
+fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
+    let (white, blue, black, steel, concrete) = (srgb(0.93, 0.93, 0.91), srgb(0.02, 0.16, 0.52), srgb(0.03, 0.03, 0.035), srgb(0.50, 0.53, 0.56), srgb(0.66, 0.65, 0.62));
+    // Facing the traffic that goes `way` along the road.
+    let facing = |t: f64, u: f32, y: f32, way: f32| {
+        Transform::from_translation(road(t, u, y)).with_rotation(Transform::default().looking_to(forward(t).as_vec3() * way, Vec3::Y).rotation)
+    };
+    let kind = k.rem_euclid(12);
+    for way in [1.0f32, -1.0] {
+        // Kilometre boards.
+        if k.rem_euclid(2) == 0 {
+            let at = facing(from + 20.0, way * 18.6, 0.0, way);
+            let text = format!("{:.1}", from.abs() / 1000.0);
+            things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
+            things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
+            things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
+        }
+        // The end of all limits: white, struck through in black.
+        if k.rem_euclid(10) == 0 {
+            for u in [way * 18.3, way * 0.01] {
+                let at = facing(from + 90.0, u, if u.abs() < 1.0 { 0.9 } else { 0.0 }, way);
+                things.cuboid(at * Transform::from_xyz(0.0, 1.5, -0.10), Vec3::new(0.09, 3.6, 0.09), steel);
+                let disc = at * Transform::from_xyz(0.0, 2.7, 0.0).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
+                things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.62, 0.62, 0.04, 32, black);
+                things.round(disc, 0.585, 0.585, 0.02, 32, white);
+                for bar in 0..5 {
+                    let off = (bar as f32 - 2.0) * 0.105;
+                    let long = 2.0 * (0.56f32.powi(2) - off * off).sqrt();
+                    let turn = Quat::from_rotation_z(-0.9);
+                    let place = at * Transform::from_translation(Vec3::new(0.0, 2.7, 0.03) + turn * Vec3::X * off).with_rotation(turn);
+                    things.cuboid(place, Vec3::new(0.05, long, 0.01), black);
+                }
+            }
+        }
+        // Signs over the carriageway: the next towns and how far.
+        if kind == 8 {
+            let t = from + 128.0;
+            for u in [0.0, way * 18.4] {
+                things.cuboid(facing(t, u, 4.0, way), Vec3::new(0.45, 9.0, 0.45), steel);
+            }
+            things.cuboid(facing(t, way * 9.2, 8.2, way), Vec3::new(18.8, 0.5, 0.4), steel);
+            // Going this way, the legs count up or down.
+            let leg = if way > 0.0 { k.div_euclid(LEG) + 1 } else { k.div_euclid(LEG) };
+            for n in 0..2i64 {
+                let stop = leg + n * way as i64;
+                let far = ((stop * LEG - k).abs() as f64 * PIECE / 1000.0).round().max(1.0);
+                let city = CITIES[stop.rem_euclid(CITIES.len() as i64) as usize];
+                let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
+                things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
+                for (w, h, x, y) in [(8.0, 0.08, 0.0, 1.38), (8.0, 0.08, 0.0, -1.38), (0.08, 2.76, -3.98, 0.0), (0.08, 2.76, 3.98, 0.0)] {
+                    things.cuboid(board * Transform::from_xyz(x, y, 0.06), Vec3::new(w, h, 0.02), white);
+                }
+                things.text(board * Transform::from_xyz(0.0, 0.62, 0.075), city, 0.88, white);
+                things.text(board * Transform::from_xyz(0.0, -0.66, 0.075), &format!("{far} KM"), 0.80, white);
+            }
+        }
+        // Walls against the noise, by the woods' edge.
+        if (9..=11).contains(&k.rem_euclid(23)) && way > 0.0 {
+            for n in 0..64 {
+                let t = from + 4.0 * n as f64 + 2.0;
+                let color = if (n / 2) % 4 == 0 { srgb(0.62, 0.66, 0.60) } else { srgb(0.30, 0.42, 0.33) };
+                things.cuboid(facing(t, 21.0, 1.6, way), Vec3::new(0.18, 4.6, 4.02), color);
+                things.cuboid(facing(t - 2.0, 21.0, 1.7, way), Vec3::new(0.32, 4.9, 0.25), steel);
+            }
+        }
+    }
+    // A bridge across, with a van on it as often as not.
+    if k.rem_euclid(9) == 4 {
+        let t = from + 60.0 + 100.0 * r(1) as f64;
+        let at = facing(t, 0.0, 0.0, 1.0);
+        let put = |x: f32, y: f32, z: f32| at * Transform::from_xyz(x, y, z);
+        things.cuboid(put(0.0, 7.0, 0.0), Vec3::new(96.0, 1.1, 10.0), concrete);
+        for side in [-1.0f32, 1.0] {
+            things.cuboid(put(0.0, 8.1, side * 4.8), Vec3::new(96.0, 1.1, 0.12), srgb(0.20, 0.34, 0.52));
+            for z in [-3.2, 0.0, 3.2] {
+                things.round(put(side * 19.6, -2.0, z), 0.55, 0.55, 8.6, 12, concrete * 0.9);
+            }
+            // The banks it lands on.
+            things.cuboid(put(side * 47.0, 1.2, 0.0) * Transform::from_rotation(Quat::from_rotation_z(-side * 0.55)), Vec3::new(26.0, 6.0, 13.0), srgb(0.30, 0.36, 0.18));
+        }
+        for z in [-3.2, 0.0, 3.2] {
+            things.round(put(0.0, 0.0, z), 0.5, 0.5, 6.6, 12, concrete * 0.9);
+        }
+        if r(2) > 0.4 {
+            vehicle(things, put(-30.0 + 60.0 * r(3), 7.55, 2.2) * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)), Kind::Van, white);
+        }
+    }
+    if let Some(side) = village(k) {
+        for n in 0..15 {
+            let (a, b) = (hash(n, k as i32, 503), hash(n, k as i32, 504));
+            let (t, u) = (from + 20.0 + 215.0 * ((n % 5) as f64 + 0.6 * a as f64) / 5.0, side * (140.0 + 48.0 * (n / 5) as f32 + 18.0 * b));
+            let (x, y) = land(t, u);
+            let at = road(t, 0.0, 0.0) + Vec3::new((x - aside(t)) as f32, y - height(t) as f32, 0.0);
+            let at = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(TAU * (0.25 * (n % 4) as f32 + 0.05 * a)));
+            if n == 7 {
+                landmarks::church(things, at);
+            } else {
+                landmarks::house(things, at, Vec3::new(9.0 + 5.0 * a, if b > 0.35 { 5.4 } else { 2.9 }, 7.5 + 1.5 * b), 5000 + n as u32 + (k as u32).wrapping_mul(16));
+            }
+        }
+    }
+}
+
+#[derive(Resource)]
+struct Looks {
+    asphalt: Handle<StandardMaterial>,
+    paint: Handle<StandardMaterial>,
+    grass: Handle<StandardMaterial>,
+    plain: Handle<StandardMaterial>,
+    leaves: Handle<StandardMaterial>,
+    far: Handle<StandardMaterial>,
+    rotor: Handle<Mesh>,
+    cars: Vec<Handle<Mesh>>,
+    lacquer: Handle<StandardMaterial>,
+}
+
+fn looks(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let foliage = trees::foliage();
+    let mut cut = |image: Image| {
+        materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(image)),
+            perceptual_roughness: 0.8,
+            reflectance: 0.0,
+            diffuse_transmission: 0.25,
+            alpha_mode: AlphaMode::Mask(0.5),
+            cull_mode: None,
+            ..default()
+        })
+    };
+    let (far, leaves) = (cut(trees::portraits(&foliage)), cut(foliage.image()));
+    let cars = (0..KINDS.len() * COLORS.len())
+        .map(|i| {
+            let mut shape = Shape::default();
+            let kind = KINDS[i / COLORS.len()];
+            let (r, g, b) = COLORS[i % COLORS.len()];
+            // Around its collider's middle.
+            vehicle(&mut shape, Transform::from_xyz(0.0, -kind.size().y / 2.0 - CLEAR, 0.0), kind, srgb(r, g, b));
+            meshes.add(shape.mesh())
+        })
+        .collect();
+    commands.insert_resource(Looks {
+        asphalt: materials.add(StandardMaterial { base_color_texture: Some(images.add(roadside::asphalt_texture())), perceptual_roughness: 0.82, reflectance: 0.35, ..default() }),
+        paint: materials.add(StandardMaterial { base_color_texture: Some(images.add(roadside::paint_texture())), perceptual_roughness: 0.55, depth_bias: 20.0, ..default() }),
+        grass: materials.add(StandardMaterial { base_color_texture: Some(images.add(scenery::grass_texture())), perceptual_roughness: 0.95, reflectance: 0.2, ..default() }),
+        plain: materials.add(StandardMaterial { perceptual_roughness: 0.75, reflectance: 0.3, ..default() }),
+        lacquer: materials.add(StandardMaterial { perceptual_roughness: 0.28, reflectance: 0.5, ..default() }),
+        leaves,
+        far,
+        rotor: meshes.add(landmarks::rotor().mesh()),
+        cars,
+    });
+}
+
+/// Meshes and looks, in the game; not there without a window.
+#[derive(SystemParam)]
+struct Drawing<'w> {
+    looks: Option<Res<'w, Looks>>,
+    meshes: Option<ResMut<'w, Assets<Mesh>>>,
+}
+
+/// Puts a worked-out piece into the world.
+fn lay(commands: &mut Commands, drawing: &mut Drawing, road: &Road, plan: Plan) -> Vec<Entity> {
+    let at = Transform::from_translation(road.local(plan.anchor));
+    let layers = CollisionLayers::new(Layer::Static, LayerMask::ALL);
+    let solid = commands.spawn((Part, Name::new("Autobahn"), RigidBody::Static, plan.solid, layers, Friction::new(0.05), at)).id();
+    let rails = commands.spawn((Part, Name::new("Rails"), RigidBody::Static, plan.rails, layers, Friction::new(0.05), at)).id();
+    let ground = commands.spawn((Part, Name::new("Fields"), RigidBody::Static, plan.ground, layers, Meadow { paved: (Vec2::MAX, Vec2::MAX) }, at)).id();
+    let mut all = vec![solid, rails, ground];
+    if !plan.trunks.is_empty() {
+        all.push(commands.spawn((Part, Name::new("Trunks"), RigidBody::Static, Collider::compound(plan.trunks), layers, at)).id());
+    }
+    if let (Some(looks), Some(meshes)) = (&drawing.looks, &mut drawing.meshes) {
+        commands.entity(solid).insert(Visibility::default());
+        for (shape, look, shiny) in [(plan.asphalt, &looks.asphalt, Some(Shines(0.82, 0.18))), (plan.paint, &looks.paint, Some(Shines(0.55, 0.2))), (plan.land, &looks.grass, None)] {
+            let mut part = commands.spawn((Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(look.clone()), NotShadowCaster, ChildOf(solid)));
+            if let Some(shiny) = shiny {
+                part.insert(shiny);
+            }
+        }
+        for (shape, look) in [(plan.things, &looks.plain), (plan.trees.solid, &looks.plain), (plan.trees.cards, &looks.leaves), (plan.trees.far, &looks.far)] {
+            if !shape.is_empty() {
+                commands.spawn((Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(look.clone()), ChildOf(solid)));
+            }
+        }
+        for (hub, turn) in plan.turbines {
+            commands.spawn((Rotor(0.9), Mesh3d(looks.rotor.clone()), MeshMaterial3d(looks.plain.clone()), Transform::from_translation(hub).with_rotation(turn), ChildOf(solid)));
+        }
+    }
+    all
+}
+
+/// Builds pieces ahead, drops those behind.
+fn stream(mut commands: Commands, road: Option<ResMut<Road>>, mut drawing: Drawing, car: Single<(&Position, &Rotation), With<Player>>) {
+    let Some(mut road) = road else { return };
+    let road = &mut *road;
+    let (t, _) = locate(road.world(car.0.0));
+    let here = (t / PIECE).floor() as i64;
+    let ahead = (car.1.0 * Vec3::NEG_Z).dot(forward(t).as_vec3()) >= 0.0;
+    let (low, high) = if ahead { (here - BEHIND, here + AHEAD) } else { (here - AHEAD, here + BEHIND) };
+    // Two pieces' grace, so that turning round there doesn't churn.
+    road.pieces.retain(|k, piece| {
+        let keep = (low - 2..=high + 2).contains(k);
+        if !keep && let Piece::Here(all) = piece {
+            for entity in all.drain(..) {
+                commands.entity(entity).despawn();
+            }
+        }
+        keep
+    });
+    // What the car is about to stand on can't wait.
+    for k in here - 1..=here + 1 {
+        if !matches!(road.pieces.get(&k), Some(Piece::Here(_))) {
+            let plan = match road.pieces.remove(&k) {
+                Some(Piece::Building(task)) => block_on(task),
+                _ => plan(k),
+            };
+            let all = lay(&mut commands, &mut drawing, road, plan);
+            road.pieces.insert(k, Piece::Here(all));
+        }
+    }
+    let mut order: Vec<i64> = (low..=high).collect();
+    order.sort_by_key(|k| (k - here).abs());
+    let mut busy = 0;
+    // One a frame is laid down.
+    let mut laid = false;
+    for k in order {
+        match road.pieces.get_mut(&k) {
+            Some(Piece::Here(_)) => {}
+            Some(Piece::Building(task)) => {
+                busy += 1;
+                if !laid && let Some(plan) = block_on(poll_once(task)) {
+                    laid = true;
+                    let all = lay(&mut commands, &mut drawing, road, plan);
+                    road.pieces.insert(k, Piece::Here(all));
+                }
+            }
+            None if busy < 3 => {
+                busy += 1;
+                road.pieces.insert(k, Piece::Building(AsyncComputeTaskPool::get().spawn(async move { plan(k) })));
+            }
+            None => {}
+        }
+    }
+}
+
+/// Moves the world back when the car has gone far from its zero. Just
+/// before a physics step: the bodies' boxes are renewed at its start, and
+/// what is drawn between steps has its start moved as well.
+fn recentre(world: &mut World) {
+    if !world.contains_resource::<Road>() {
+        return;
+    }
+    let Some(at) = world.query_filtered::<&Position, With<Player>>().iter(world).next().map(|p| p.0) else { return };
+    if at.x.abs().max(at.z.abs()) < LEASH {
+        return;
+    }
+    let jump = (at.xz().as_dvec2() / GRAIN).round() * GRAIN;
+    let delta = Vec3::new(jump.x as f32, 0.0, jump.y as f32);
+    world.resource_mut::<Road>().origin += jump;
+    let mut all = world.query_filtered::<(&mut Transform, Option<&mut Position>, Option<&mut TranslationEasingState>), (Without<ChildOf>, Without<Stays>)>();
+    for (mut transform, position, easing) in all.iter_mut(world) {
+        transform.translation -= delta;
+        if let Some(mut position) = position {
+            position.0 -= delta;
+        }
+        if let Some(mut easing) = easing {
+            easing.start = easing.start.map(|p| p - delta);
+            easing.end = easing.end.map(|p| p - delta);
+        }
+    }
+    juice::shift(world, delta);
+    particles::shift(world, delta);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Small,
+    Estate,
+    Van,
+    Truck,
+}
+
+const KINDS: [Kind; 4] = [Kind::Small, Kind::Estate, Kind::Van, Kind::Truck];
+const COLORS: [(f32, f32, f32); 7] = [(0.10, 0.10, 0.11), (0.82, 0.83, 0.84), (0.45, 0.47, 0.50), (0.10, 0.20, 0.42), (0.55, 0.06, 0.05), (0.93, 0.93, 0.92), (0.20, 0.26, 0.20)];
+/// The colliders float this far over the road, m.
+const CLEAR: f32 = 0.16;
+
+impl Kind {
+    /// Of its collider.
+    fn size(self) -> Vec3 {
+        match self {
+            Kind::Small => Vec3::new(1.75, 1.25, 4.0),
+            Kind::Estate => Vec3::new(1.85, 1.30, 4.8),
+            Kind::Van => Vec3::new(2.0, 2.2, 5.6),
+            Kind::Truck => Vec3::new(2.5, 3.7, 15.5),
+        }
+    }
+
+    fn mass(self) -> f32 {
+        match self {
+            Kind::Small => 1100.0,
+            Kind::Estate => 1600.0,
+            Kind::Van => 2300.0,
+            Kind::Truck => 16000.0,
+        }
+    }
+}
+
+/// Somebody's car standing on `at`'s origin, its nose toward −z.
+fn vehicle(shape: &mut Shape, at: Transform, kind: Kind, color: Vec3) {
+    let (glass, rubber, dark) = (srgb(0.07, 0.09, 0.12), srgb(0.05, 0.05, 0.05), srgb(0.10, 0.10, 0.11));
+    let (lamp, tail, plate) = (srgb(0.95, 0.95, 0.90), srgb(0.75, 0.03, 0.02) * 1.5, srgb(0.93, 0.93, 0.90));
+    let size = kind.size() + Vec3::Y * CLEAR;
+    let (w, h, l) = (size.x, size.y, size.z);
+    let mut put = |x: f32, y: f32, z: f32, size: Vec3, color: Vec3| shape.cuboid(at * Transform::from_xyz(x, y, z), size, color);
+    match kind {
+        Kind::Truck => {
+            // Tractor, gap, box.
+            put(0.0, 1.9, -l / 2.0 + 1.15, Vec3::new(w, 2.8, 2.3), color);
+            put(0.0, 2.45, -l / 2.0 - 0.01, Vec3::new(w * 0.92, 1.0, 0.04), glass);
+            put(0.0, 0.8, 0.0, Vec3::new(1.0, 0.35, l - 0.4), dark);
+            put(0.0, 2.45, 1.45, Vec3::new(w, h - 1.15, l - 2.9), srgb(0.88, 0.88, 0.86));
+            put(0.0, 1.35, 1.45, Vec3::new(w + 0.02, 0.35, l - 2.88), color);
+            for side in [-1.0f32, 1.0] {
+                put(side * 0.95, 0.75, l / 2.0 + 0.02, Vec3::new(0.45, 0.16, 0.05), tail);
+                put(side * 0.95, 0.85, -l / 2.0 - 0.02, Vec3::new(0.40, 0.22, 0.05), lamp);
+            }
+            put(0.0, 0.75, l / 2.0 + 0.02, Vec3::new(0.52, 0.12, 0.03), plate);
+        }
+        _ => {
+            let van = kind == Kind::Van;
+            let belt = if van { 1.15 } else { 0.92 };
+            let foot = 0.24;
+            put(0.0, (foot + belt) / 2.0, 0.0, Vec3::new(w, belt - foot, l), color);
+            put(0.0, foot + 0.05, 0.0, Vec3::new(w + 0.02, 0.16, l + 0.06), dark);
+            // The cabin, narrower toward the roof: windows, then the roof.
+            let (front, back) = match kind {
+                Kind::Small => (-0.55, l / 2.0 - 0.25),
+                Kind::Estate => (-0.60, l / 2.0 - 0.15),
+                _ => (-1.55, l / 2.0 - 0.02),
+            };
+            let (rake, tip) = (if van { 0.55 } else { 0.75 }, if kind == Kind::Small { 0.45 } else { 0.18 });
+            let p = |x: f32, y: f32, z: f32| at.transform_point(Vec3::new(x, y, z));
+            let (a, b, top) = (w / 2.0 - 0.05, w / 2.0 - 0.20, h - 0.02);
+            let body = if van { color } else { glass };
+            shape.quad([p(a, belt, front - rake), p(-a, belt, front - rake), p(-b, top, front), p(b, top, front)], glass);
+            shape.quad([p(-a, belt, back), p(a, belt, back), p(b, top, back - tip), p(-b, top, back - tip)], glass);
+            shape.quad([p(a, belt, back), p(a, belt, front - rake), p(b, top, front), p(b, top, back - tip)], body);
+            shape.quad([p(-a, belt, front - rake), p(-a, belt, back), p(-b, top, back - tip), p(-b, top, front)], body);
+            shape.quad([p(-b, top, back - tip), p(b, top, back - tip), p(b, top, front), p(-b, top, front)], color);
+            let mut put = |x: f32, y: f32, z: f32, size: Vec3, color: Vec3| shape.cuboid(at * Transform::from_xyz(x, y, z), size, color);
+            for side in [-1.0f32, 1.0] {
+                if van {
+                    put(side * (w / 2.0 - 0.10), (belt + top) / 2.0 + 0.1, front - 0.05, Vec3::new(0.10, 0.55, 0.75), glass);
+                }
+                put(side * (w / 2.0 - 0.24), belt - 0.18, l / 2.0 + 0.01, Vec3::new(0.38, 0.18, 0.05), tail);
+                put(side * (w / 2.0 - 0.26), belt - 0.22, -l / 2.0 - 0.01, Vec3::new(0.40, 0.16, 0.05), lamp);
+            }
+            put(0.0, belt - 0.35, l / 2.0 + 0.02, Vec3::new(0.52, 0.12, 0.03), plate);
+            put(0.0, foot + 0.18, -l / 2.0 - 0.03, Vec3::new(0.52, 0.12, 0.03), plate);
+        }
+    }
+    let axles: &[f32] = match kind {
+        Kind::Truck => &[-6.4, -3.6, 4.0, 5.2, 6.4],
+        Kind::Van => &[-1.85, 1.75],
+        Kind::Estate => &[-1.45, 1.40],
+        Kind::Small => &[-1.25, 1.25],
+    };
+    let radius = if kind == Kind::Truck { 0.50 } else { 0.32 };
+    for z in axles {
+        for side in [-1.0f32, 1.0] {
+            let hub = Transform::from_xyz(side * (w / 2.0 - 0.22) - 0.12, radius, *z).with_rotation(Quat::from_rotation_z(-FRAC_PI_2));
+            shape.round(at * hub, radius, radius, 0.24, 14, rubber);
+            let rim = Transform::from_xyz(side * (w / 2.0 - 0.21) - 0.12, radius, *z).with_rotation(Quat::from_rotation_z(-FRAC_PI_2));
+            shape.round(at * rim, radius * 0.6, radius * 0.6, 0.24, 10, srgb(0.55, 0.56, 0.58));
+        }
+    }
+}
+
+/// How many others there are on the road, going the player's way and coming.
+const WITH: usize = 24;
+const AGAINST: usize = 16;
+
+/// Someone else on the road.
+#[derive(Component)]
+struct Traffic {
+    kind: Kind,
+    /// 1 the way the road goes, −1 the other.
+    way: f32,
+    t: f64,
+    /// Right of the middle, seen in its own direction.
+    u: f32,
+    lane: usize,
+    speed: f32,
+    wish: f32,
+    /// Since it last changed lanes, s.
+    since: f32,
+    /// The velocity it was last given: any other means it was hit.
+    given: Option<Vec3>,
+    wrecked: bool,
+    /// Ahead of the player, last time.
+    ahead: bool,
+}
+
+/// What came of the drive so far.
+#[derive(Resource, Default)]
+struct Trip {
+    driven: f32,
+    fastest: f32,
+    passed: u32,
+    close: u32,
+    seed: u32,
+}
+
+impl Trip {
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_add(1);
+        hash(self.seed as i32, 3, 611)
+    }
+}
+
+pub struct AutobahnPlugin;
+
+impl Plugin for AutobahnPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Trip>()
+            .add_systems(Build, (open, looks).run_if(level::at(Level::Autobahn)))
+            .add_systems(
+                FixedUpdate,
+                (
+                    (bot, back_on_road).chain().after(crate::circuit::bot_drives).before(reset_cars),
+                    (populate, traffic).chain().after(drive),
+                )
+                    .run_if(resource_exists::<Road>),
+            )
+            .add_systems(FixedPostUpdate, recentre.before(PhysicsSystems::First))
+            .add_systems(PostUpdate, stream.before(TransformSystems::Propagate))
+            .add_systems(Update, notes.run_if(resource_exists::<Road>.and_then(resource_exists::<Game>)));
+    }
+}
+
+/// A new road from its beginning, a few pieces of it at once.
+fn open(mut commands: Commands) {
+    commands.insert_resource(Road::default());
+    commands.insert_resource(Trip::default());
+}
+
+fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, game: Res<Game>) {
+    if game.mode != Mode::Autobahn {
+        return;
+    }
+    let lines = vec![
+        format!("driven  {:.1} km", trip.driven / 1000.0),
+        format!("top speed  {:.0} km/h", trip.fastest * 3.6),
+        format!("overtaken  {}", trip.passed),
+        format!("close calls  {}", trip.close),
+    ];
+    if notes.0 != lines {
+        notes.0 = lines;
+    }
+}
+
+/// Keeps the road as full as it should be, around the player.
+fn populate(
+    mut commands: Commands,
+    road: Res<Road>,
+    mut trip: ResMut<Trip>,
+    looks: Option<Res<Looks>>,
+    player: Single<(&Position, &Rotation, &CarState), With<Player>>,
+    others: Query<(Entity, &Traffic)>,
+    mut started: Local<bool>,
+) {
+    let (t, u) = locate(road.world(player.0.0));
+    let facing = if (player.1.0 * Vec3::NEG_Z).dot(forward(t).as_vec3()) >= 0.0 { 1.0f64 } else { -1.0 };
+    let speed = player.2.speed.max(0.0);
+    let mut taken: Vec<(f64, usize, f32)> = Vec::new();
+    let mut count = [0usize; 2];
+    for (entity, other) in &others {
+        let off = (other.t - t) * facing;
+        if !(-420.0..1750.0).contains(&off) {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        count[(other.way as f64 != facing) as usize] += 1;
+        taken.push((other.t, other.lane, other.way));
+    }
+    // At the very start they are spread out already.
+    let fresh = others.is_empty();
+    *started = !fresh;
+    for (against, most) in [(false, WITH), (true, AGAINST)] {
+        let way = if against { -facing } else { facing } as f32;
+        for _ in count[against as usize]..most {
+            let lane = (trip.random() * 3.2).min(2.9) as usize;
+            let lane = if trip.random() < 0.25 { 2 } else { lane };
+            let kind = match (lane, trip.random()) {
+                (2, r) if r < 0.60 => Kind::Truck,
+                (_, r) if r < 0.45 => Kind::Estate,
+                (_, r) if r < 0.80 => Kind::Small,
+                _ => Kind::Van,
+            };
+            let wish = match (kind, lane) {
+                (Kind::Truck, _) => 22.5 + 2.5 * trip.random(),
+                (_, 0) => 43.0 + 14.0 * trip.random(),
+                (_, 1) => 33.0 + 7.0 * trip.random(),
+                _ => 27.0 + 6.0 * trip.random(),
+            };
+            let off = if fresh {
+                70.0 + 1500.0 * trip.random()
+            } else if against || wish < speed + 3.0 {
+                1450.0 + 280.0 * trip.random()
+            } else {
+                // Faster than the player: from behind.
+                -330.0 - 80.0 * trip.random()
+            };
+            let at = t + off as f64 * facing;
+            // The player stands on the shoulder, or not.
+            if taken.iter().any(|(o, l, w)| *l == lane && *w == way && (o - at).abs() < 45.0) || (off.abs() < 60.0 && u.abs() < EDGE) {
+                continue;
+            }
+            taken.push((at, lane, way));
+            let size = kind.size();
+            let pose = traffic_pose(&road, at, way, LANES[lane], size.y);
+            let mut car = commands.spawn((
+                Part,
+                Traffic { kind, way, t: at, u: LANES[lane], lane, speed: wish, wish, since: 0.0, given: None, wrecked: false, ahead: off > 0.0 },
+                RigidBody::Dynamic,
+                Collider::cuboid(size.x, size.y, size.z),
+                Mass(kind.mass()),
+                CollisionLayers::new(Layer::Prop, LayerMask::ALL),
+                Friction::new(0.35),
+                GravityScale(0.0),
+                SleepingDisabled,
+                pose,
+            ));
+            if let Some(looks) = &looks {
+                // Vans are often white, trucks any colour.
+                let color = if kind == Kind::Van && trip.random() < 0.6 { 5 } else { (trip.random() * (COLORS.len() as f32 - 0.01)) as usize };
+                let k = KINDS.iter().position(|k| *k == kind).unwrap();
+                car.insert((Mesh3d(looks.cars[k * COLORS.len() + color].clone()), MeshMaterial3d(looks.lacquer.clone())));
+            }
+        }
+    }
+}
+
+/// Where a car stands: along the road, right of the middle seen its way.
+fn traffic_pose(road: &Road, t: f64, way: f32, u: f32, high: f32) -> Transform {
+    let at = road.local(on_road(t, u * way)) + Vec3::Y * (high / 2.0 + CLEAR);
+    // Pitched as the road climbs.
+    let climb = ((height(t + 2.0) - height(t - 2.0)) / 4.0) as f32 * way;
+    let ahead = (forward(t).as_vec3() * way + Vec3::Y * climb).normalize();
+    Transform::from_translation(at).looking_to(ahead, Vec3::Y)
+}
+
+/// Drives the others: each keeps its distance, changes lanes to get past,
+/// goes back to the right, and lets the player by.
+fn traffic(
+    time: Res<Time>,
+    road: Res<Road>,
+    mut trip: ResMut<Trip>,
+    mut banner: Option<ResMut<Banner>>,
+    mut player: Single<(&Position, &LinearVelocity, &mut CarState), (With<Player>, Without<Traffic>)>,
+    mut others: Query<(Entity, &mut Traffic, &Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut GravityScale)>,
+    mut commands: Commands,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let (my_t, my_u) = locate(road.world(player.0.0));
+    let my_speed = player.1.0.dot(forward(my_t).as_vec3());
+    trip.driven += player.1.0.length() * dt;
+    trip.fastest = trip.fastest.max(player.2.speed);
+
+    struct Seen {
+        entity: Option<Entity>,
+        t: f64,
+        /// Right of the middle, seen the road's way.
+        u: f32,
+        /// Along the road's way.
+        speed: f32,
+        half: f32,
+    }
+    let mut seen: Vec<Seen> = Vec::with_capacity(WITH + AGAINST + 1);
+    seen.push(Seen { entity: None, t: my_t, u: my_u, speed: my_speed, half: 2.2 });
+    let mut draft = 0.0f32;
+    for (entity, mut car, pos, _, velocity, _, mut gravity) in &mut others {
+        // Something took it off its course: from now on it only slides.
+        if !car.wrecked && car.given.is_some_and(|given| given.distance(velocity.0) > 1.2) {
+            car.wrecked = true;
+            gravity.0 = 1.3;
+            commands.entity(entity).insert((LinearDamping(0.5), AngularDamping(0.8)));
+            if pos.0.distance(player.0.0) < 6.0 + car.kind.size().z {
+                let hard = car.given.unwrap().distance(velocity.0) * (car.kind.mass() / 1400.0).min(3.0);
+                player.2.wall_hits += 1;
+                player.2.wall_hit = hard.min(20.0);
+                if let Some(banner) = &mut banner {
+                    banner.say("CRASH", Color::srgb(1.0, 0.35, 0.3), 1.2);
+                }
+            }
+        }
+        if car.wrecked {
+            let (t, u) = locate(road.world(pos.0));
+            car.t = t;
+            car.u = u * car.way;
+            car.speed = velocity.0.dot(forward(t).as_vec3()) * car.way;
+        }
+        let half = car.kind.size().z / 2.0;
+        seen.push(Seen { entity: Some(entity), t: car.t, u: car.u * car.way, speed: car.speed * car.way, half });
+        // Behind something big the air is thinner.
+        let back = ((car.t - my_t) as f32 * car.way - half - 2.2).max(0.0);
+        if my_speed * car.way > 20.0 && (car.t - my_t) as f32 * car.way > 0.0 && (car.u * car.way - my_u).abs() < 1.7 {
+            let big = if car.kind.size().y > 2.0 { 1.0 } else { 0.7 };
+            draft = draft.max(big * (1.0 - (back - 6.0).max(0.0) / 30.0).clamp(0.0, 1.0));
+        }
+    }
+    let state = &mut player.2;
+    state.draft += (draft - state.draft) * 0.03;
+
+    for (entity, mut car, pos, mut rotation, mut velocity, mut spin, _) in &mut others {
+        // Passed, and how closely?
+        let ahead = (car.t - my_t) as f32 * my_speed.signum() > 0.0;
+        if car.ahead && !ahead && !car.wrecked && my_speed.abs() > 5.0 {
+            let faster = (my_speed - car.speed * car.way).abs();
+            let gap = (car.u * car.way - my_u).abs() - car.kind.size().x / 2.0 - 0.93;
+            if my_speed * car.way > 0.0 {
+                trip.passed += 1;
+            }
+            if gap < 0.9 && faster > 9.0 {
+                trip.close += 1;
+                state.boost = (state.boost + 0.12).min(1.0);
+                if let Some(banner) = &mut banner {
+                    banner.say("CLOSE!  +BOOST", Color::srgb(0.4, 0.9, 1.0), 0.8);
+                }
+            }
+        }
+        car.ahead = ahead;
+        if car.wrecked {
+            continue;
+        }
+        car.since += dt;
+        let half = car.kind.size().z / 2.0;
+        // The gap to the next in a lane, ahead of it and behind it, and how
+        // fast those are.
+        let around = |u: f32| {
+            let (mut front, mut rear) = ((f32::MAX, 0.0f32), (f32::MAX, 0.0f32));
+            for o in seen.iter().filter(|o| o.entity != Some(entity) && (o.u * car.way - u).abs() < 2.2) {
+                let off = (o.t - car.t) as f32 * car.way;
+                let gap = off.abs() - half - o.half;
+                let near = if off > 0.0 { &mut front } else { &mut rear };
+                if gap < near.0 {
+                    *near = (gap, o.speed * car.way);
+                }
+            }
+            (front, rear)
+        };
+        let free = |u: f32, before: f32| {
+            let (front, rear) = around(u);
+            front.0 > before && rear.0 > 7.0 + 2.2 * (rear.1 - car.speed).max(0.0)
+        };
+        // Whatever is ahead where it is and where it is going.
+        let (mut front, rear) = around(car.u);
+        let going = around(LANES[car.lane]).0;
+        if going.0 < front.0 {
+            front = going;
+        }
+        let leftmost = if car.kind == Kind::Truck { 1 } else { 0 };
+        let settled = (car.u - LANES[car.lane]).abs() < 0.2;
+        if settled && car.since > 1.2 && car.lane > leftmost && front.0 < 14.0 + 2.0 * car.speed && front.1 < car.wish - 1.5 && free(LANES[car.lane - 1], 18.0 + 0.6 * car.speed) {
+            car.lane -= 1;
+            car.since = 0.0;
+        } else if settled && car.lane < 2 {
+            // Keep right; and sooner with someone pushing from behind.
+            let pushed = rear.0 < 45.0 && rear.1 > car.speed + 2.0;
+            let (rest, room) = if pushed { (0.6, 8.0 + 0.3 * car.speed) } else { (4.0, 40.0 + 2.6 * car.speed) };
+            if car.since > rest && free(LANES[car.lane + 1], room) {
+                car.lane += 1;
+                car.since = 0.0;
+            }
+        }
+        let step = 1.5 * dt;
+        car.u += (LANES[car.lane] - car.u).clamp(-step, step);
+        // The intelligent driver model: up to the speed it wants, never
+        // nearer than it can stop.
+        let closing = car.speed - front.1;
+        let want = 5.0 + (car.speed * 1.1 + car.speed * closing / 7.0).max(0.0);
+        let free_road = 1.0 - (car.speed / car.wish).powi(4);
+        let push = 1.8 * (free_road - (want / front.0.max(1.0)).powi(2));
+        car.speed = (car.speed + push.clamp(-9.0, 1.8) * dt).max(0.0);
+        // On the slanted road, `t` goes a little slower than the car.
+        let pace = 1.0 / (1.0 + slant(car.t).powi(2)).sqrt();
+        car.t += car.speed as f64 * dt as f64 * car.way as f64 * pace;
+        let to = traffic_pose(&road, car.t, car.way, car.u, car.kind.size().y);
+        let mut v = (to.translation - pos.0) / dt;
+        // After the world moved, or a pause: there at once is still right.
+        if v.length() > 150.0 {
+            v = to.rotation * Vec3::NEG_Z * car.speed;
+        }
+        velocity.0 = v;
+        spin.0 = Vec3::ZERO;
+        rotation.0 = to.rotation;
+        car.given = Some(v);
+    }
+}
+
+/// `R`: onto the hard shoulder, the right way round for that side.
+fn back_on_road(road: Res<Road>, mut cars: Query<(&CarInput, &mut Position, &mut Rotation), With<Player>>) {
+    for (input, mut pos, mut rot) in &mut cars {
+        if input.reset {
+            let (t, u) = locate(road.world(pos.0));
+            let way = if u < 0.0 { -1.0 } else { 1.0 };
+            let to = pose(&road, t, way * SHOULDER, way);
+            // The reset itself lifts it by 1.5 m.
+            (pos.0, rot.0) = (to.translation - Vec3::Y * 0.8, to.rotation);
+        }
+    }
+}
+
+/// The bot: fast, in whichever lane is free the furthest.
+fn bot(bot: Option<Res<Bot>>, road: Res<Road>, others: Query<&Traffic>, mut lane: Local<usize>, mut cars: Query<(&CarSpec, &CarState, &Position, &Rotation, &mut CarInput), With<Player>>) {
+    if !bot.is_some_and(|b| b.0) {
+        return;
+    }
+    for (spec, state, pos, rot, mut input) in &mut cars {
+        let (t, u) = locate(road.world(pos.0));
+        let speed = state.speed.max(0.0);
+        let mine = *lane;
+        // Free road ahead in a lane, and how fast it ends; nobody beside.
+        let look = |k: usize| {
+            let mut free = (400.0f32, 90.0f32);
+            for o in others.iter().filter(|o| (o.u * o.way - LANES[k]).abs() < 2.6) {
+                let off = (o.t - t) as f32;
+                let half = o.kind.size().z / 2.0 + 2.2;
+                if off.abs() < half + 5.0 + 0.1 * speed && k != mine {
+                    return (0.0, 0.0);
+                }
+                if off > 0.0 && off - half < free.0 {
+                    free = (off - half, o.speed * o.way);
+                }
+            }
+            free
+        };
+        let near: Vec<usize> = (0..3usize).filter(|k| k.abs_diff(mine) <= 1).collect();
+        let now = look(mine);
+        if (u - LANES[mine]).abs() < 0.8
+            && let Some(best) = near.into_iter().max_by(|a, b| look(*a).0.total_cmp(&look(*b).0))
+            && look(best).0 > now.0 + 25.0
+        {
+            *lane = best;
+        }
+        let (gap, theirs) = look(*lane);
+        let most = if gap < 390.0 { (theirs.max(0.0).powi(2) + 2.0 * 7.0 * (gap - 12.0).max(0.0)).sqrt() } else { 90.0 };
+        let ahead = t + 12.0 + 0.75 * speed as f64;
+        let target = road.local(on_road(ahead, LANES[*lane]));
+        let error = most - speed;
+        let reset = input.reset;
+        *input = CarInput {
+            throttle: (0.5 * error).clamp(0.0, 1.0),
+            brake: (-0.15 * error).clamp(0.0, 1.0),
+            steer: steer_to(spec, speed, pos.0, rot.0, target),
+            boost: (gap > 200.0 && state.boost > 0.3) as i32 as f32,
+            reset,
+            ..default()
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{car::{PHYSICS_HZ, car_bundle}, circuit::LapTimer};
+
+    fn app(bot: bool) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, crate::SimPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / PHYSICS_HZ)))
+            .insert_resource(Road::default())
+            .insert_resource(Bot(bot));
+        let car = app.world_mut().spawn((car_bundle(CarSpec::default(), start()), LapTimer::default(), Player)).id();
+        app.finish();
+        app.cleanup();
+        (app, car)
+    }
+
+    #[test]
+    fn places_are_found_again() {
+        for (t, u) in [(0.0, 3.0), (12_345.6, -12.0), (-90_000.0, 16.0), (4_000_000.0, 7.0)] {
+            let (back, right) = locate(on_road(t, u));
+            assert!((back - t).abs() < 0.05 && (right - u).abs() < 0.02, "{t}, {u} became {back}, {right}");
+        }
+    }
+
+    /// Pieces meet without a gap or a step, wherever along the road.
+    #[test]
+    fn pieces_fit_together() {
+        for k in [-7i64, 0, 9_999] {
+            let (a, b) = (plan(k), plan(k + 1));
+            let last = |s: &Shape, a: DVec3| s.positions.iter().map(|p| Vec3::from_array(*p).as_dvec3() + a).collect::<Vec<_>>();
+            for (one, two) in [(last(&a.asphalt, a.anchor), last(&b.asphalt, b.anchor)), (last(&a.land, a.anchor), last(&b.land, b.anchor))] {
+                let seam = -(k + 1) as f64 * PIECE;
+                for p in one.iter().filter(|p| (p.z - seam).abs() < 0.01) {
+                    let gap = two.iter().map(|q| p.distance(*q)).fold(f64::MAX, f64::min);
+                    assert!(gap < 0.01, "a gap of {gap} at {p}");
+                }
+            }
+        }
+    }
+
+    /// The bot drives through several moves of the origin: the car must not
+    /// notice them.
+    #[test]
+    fn the_world_moves_and_nobody_notices() {
+        let (mut app, car) = app(true);
+        let mut before: Option<(Vec3, f32, bool)> = None;
+        let (mut moves, mut origin) = (0, DVec2::ZERO);
+        for step in 0..(150.0 * PHYSICS_HZ) as usize {
+            app.update();
+            let world = app.world();
+            let at = world.resource::<Road>().origin;
+            let state = world.get::<CarState>(car).unwrap();
+            let v = world.get::<LinearVelocity>(car).unwrap().0;
+            let grounded = state.wheels.iter().filter(|w| w.grounded).count() >= 2;
+            let y = world.get::<Position>(car).unwrap().0.y;
+            let (t, u) = locate(world.resource::<Road>().world(world.get::<Position>(car).unwrap().0));
+            assert!((y as f64 - height(t)).abs() < 2.5, "step {step}: {y} m up, the road is at {}", height(t));
+            assert!(u.abs() < RAIL, "step {step}: off the road at {u}");
+            if at != origin {
+                moves += 1;
+                let (old, _, stood) = before.unwrap();
+                assert!((v - old).length() < 0.6, "move {moves}: from {old} to {v} m/s");
+                assert!(grounded == stood, "move {moves}: the wheels lost the road");
+                origin = at;
+            }
+            before = Some((v, y, grounded));
+        }
+        let trip = app.world().resource::<Trip>();
+        println!("{:.1} km, {} moves, top {:.0} km/h, passed {}, close {}", trip.driven / 1000.0, moves, trip.fastest * 3.6, trip.passed, trip.close);
+        assert!(moves >= 2 && trip.driven > 5000.0 && trip.passed > 5);
+    }
+
+    /// Without the player's doing nobody crashes.
+    #[test]
+    fn traffic_flows() {
+        let (mut app, _) = app(false);
+        for _ in 0..(60.0 * PHYSICS_HZ) as usize {
+            app.update();
+        }
+        let (mut all, mut wrecks, mut slow) = (0, 0, 0);
+        for car in app.world_mut().query::<&Traffic>().iter(app.world()) {
+            all += 1;
+            wrecks += car.wrecked as i32;
+            slow += (car.speed < 15.0) as i32;
+        }
+        assert!(all > 25 && wrecks == 0 && slow <= 2, "{all} cars, {wrecks} wrecked, {slow} slow");
+    }
+
+    #[test]
+    fn what_a_piece_costs() {
+        let from = std::time::Instant::now();
+        for k in 0..12 {
+            std::hint::black_box(plan(k));
+        }
+        println!("a piece takes {:.1} ms to work out", from.elapsed().as_secs_f32() * 1000.0 / 12.0);
+    }
+}

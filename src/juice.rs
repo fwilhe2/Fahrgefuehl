@@ -131,6 +131,22 @@ pub fn wipe(world: &mut World) {
     }
 }
 
+/// The world has moved under everything by −`delta` (see `autobahn`): what
+/// is drawn already moves as a whole, new marks start a new mesh.
+pub fn shift(world: &mut World, delta: Vec3) {
+    let Some(mut skids) = world.get_resource_mut::<Skids>() else { return };
+    let skids = &mut *skids;
+    if let Some((entity, _)) = skids.current.take() {
+        skids.done.push(entity);
+    }
+    skids.positions.clear();
+    skids.colors.clear();
+    for wheel in skids.last.values_mut().flatten().flatten() {
+        wheel.0 -= delta;
+        wheel.1 -= delta;
+    }
+}
+
 fn setup(mut skids: ResMut<Skids>, mut materials: ResMut<Assets<StandardMaterial>>) {
     skids.material = materials.add(StandardMaterial {
         base_color: Color::WHITE,

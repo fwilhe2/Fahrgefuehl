@@ -44,9 +44,19 @@ impl Skill {
 
     fn pace(self) -> f32 {
         match self {
-            Skill::Easy => 0.88,
-            Skill::Medium => 0.94,
-            Skill::Hard => 0.99,
+            Skill::Easy => 0.80,
+            Skill::Medium => 0.88,
+            Skill::Hard => 0.965,
+        }
+    }
+
+    /// How much pace a rival gives up when far ahead of the player, and
+    /// finds when far behind.
+    fn band(self) -> (f32, f32) {
+        match self {
+            Skill::Easy => (0.09, 0.02),
+            Skill::Medium => (0.07, 0.03),
+            Skill::Hard => (0.04, 0.03),
         }
     }
 }
@@ -92,11 +102,11 @@ pub struct Rival {
 
 /// Name, talent, paint, stripes.
 const RIVALS: [(&str, f32, [f32; 3], Option<[f32; 3]>); 5] = [
-    ("Ada", 1.012, [0.02, 0.16, 0.42], Some([0.92, 0.92, 0.90])),
-    ("Bruno", 1.004, [0.95, 0.62, 0.02], None),
-    ("Cleo", 0.996, [0.80, 0.82, 0.84], Some([0.05, 0.05, 0.06])),
-    ("Dario", 0.988, [0.03, 0.27, 0.13], Some([0.95, 0.72, 0.08])),
-    ("Edda", 0.978, [0.34, 0.06, 0.38], None),
+    ("Ada", 1.020, [0.02, 0.16, 0.42], Some([0.92, 0.92, 0.90])),
+    ("Bruno", 1.008, [0.95, 0.62, 0.02], None),
+    ("Cleo", 0.995, [0.80, 0.82, 0.84], Some([0.05, 0.05, 0.06])),
+    ("Dario", 0.980, [0.03, 0.27, 0.13], Some([0.95, 0.72, 0.08])),
+    ("Edda", 0.962, [0.34, 0.06, 0.38], None),
 ];
 
 pub struct RacePlugin;
@@ -226,6 +236,8 @@ fn rivals_drive(
     // Corner speed goes with the root of the grip.
     let careful = road.map_or(1.0, |r| r.0.sqrt() * 0.985);
 
+    let (ease, push) = race.skill.band();
+
     for (entity, spec, state, pos, rot, timer, racer, mut input, rival) in &mut cars {
         let Some(mut rival) = rival else { continue };
         let me = others.iter().find(|o| o.entity == entity).unwrap();
@@ -270,7 +282,7 @@ fn rivals_drive(
 
         // Close to the player at both ends of the field.
         let lead = player.map_or(0.0, |p| me.progress - p);
-        let band = if racer.finish.is_some() { 0.0 } else { -(lead / 220.0).clamp(-1.0, 1.0) * if lead > 0.0 { 0.045 } else { 0.03 } };
+        let band = if racer.finish.is_some() { 0.0 } else { -(lead / 160.0).clamp(-1.0, 1.0) * if lead > 0.0 { ease } else { push } };
         let pace = (race.skill.pace() * rival.talent + band) * careful;
         let aim = Aim { offset: rival.offset, pace: if racer.finish.is_some() { 0.7 } else { pace }, limit };
         let reset = input.reset;

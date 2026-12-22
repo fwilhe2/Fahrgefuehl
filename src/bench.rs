@@ -724,7 +724,9 @@ pub fn steering(spec: &CarSpec) {
 /// cars cost.
 pub fn race(spec: &CarSpec) {
     println!("\nrace: five rivals and the bot, three laps");
-    for (skill, grip) in race::Skill::ALL.map(|s| (s, 1.0)).into_iter().chain([(race::Skill::Medium, 0.86)]) {
+    use race::Skill::*;
+    // How well the player drives (1 is the bot flat out), the rivals, the grip.
+    for (pace, skill, grip) in [(0.80, Easy, 1.0), (0.86, Easy, 1.0), (0.86, Medium, 1.0), (0.92, Medium, 1.0), (0.92, Hard, 1.0), (0.98, Hard, 1.0), (0.92, Medium, 0.86)] {
         let mut sim = Sim::on_circuit(spec);
         sim.app.insert_resource(car::RoadGrip(grip));
         sim.app.world_mut().entity_mut(sim.car).insert(crate::controls::Player);
@@ -739,7 +741,7 @@ pub fn race(spec: &CarSpec) {
             let circuit = world.resource::<Circuit>();
             let state = world.get::<CarState>(sim.car).unwrap();
             let input = circuit::pilot(circuit, spec, state, world.get::<Position>(sim.car).unwrap().0, world.get::<Rotation>(sim.car).unwrap().0,
-                world.get::<LapTimer>(sim.car).unwrap().at, circuit::Aim { pace: 0.96 * grip.sqrt(), ..default() });
+                world.get::<LapTimer>(sim.car).unwrap().at, circuit::Aim { pace: pace * grip.sqrt(), ..default() });
             sim.step(input);
             let world = sim.app.world_mut();
             let mut cars = world.query::<(Entity, &CarState, &Position, &race::Racer, &CarInput)>();
@@ -767,7 +769,7 @@ pub fn race(spec: &CarSpec) {
         let mut order: Vec<_> = world.query::<&race::Racer>().iter(world).cloned().collect();
         order.sort_by_key(|r| r.place);
         let line: Vec<String> = order.iter().map(|r| format!("{} {}", r.name, r.finish.map_or("-".into(), circuit::clock))).collect();
-        println!("  {skill:?}{}: {}", if grip < 1.0 { " in the wet" } else { "" }, line.join("   "));
+        println!("  player {pace:.2}, {skill:?}{}: {}", if grip < 1.0 { " in the wet" } else { "" }, line.join("   "));
         println!("    places gained {passes}, wall touches {walls}, resets {resets}, steps two cars overlapped {touches}, {cost:.2} ms a step");
     }
 }

@@ -85,6 +85,7 @@ and run `cargo run` again.
 | Menu | arrows, Enter, mouse | D-pad or stick, A |
 | Full screen | F11 | |
 | Camera (chase, far, hood) | C | |
+| Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Tuning panel / telemetry | F1 / F2 | |
 | Circuit / proving ground | T | |

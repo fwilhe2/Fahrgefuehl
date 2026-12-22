@@ -391,7 +391,7 @@ fn show(
                 let best = score::record().map_or("no lap on record yet".into(), |t| format!("best lap {}", clock(t)));
                 root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
             }
-            let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     R: back on the road     Esc: pause\n\
+            let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
                         Drifting and slipstreaming fill the boost.     F1 tuning  F2 telemetry  B bot drives  T proving ground";
             root.spawn((

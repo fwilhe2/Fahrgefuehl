@@ -13,7 +13,7 @@ use crate::{
     letters,
     race::{Phase, Race, Racer},
     replay::Tape,
-    score::{Drifts, Ghost},
+    score::{Drifts, Ghost, Ghosts},
 };
 
 pub const UI_PANEL: Color = Color::srgba(0.03, 0.035, 0.05, 0.62);
@@ -307,12 +307,15 @@ fn standings(
     }
 }
 
-fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, race: Res<Race>, drifts: Res<Drifts>, mut text: Single<&mut Text, With<TimesText>>) {
+fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, race: Res<Race>, drifts: Res<Drifts>, ghosts: Option<Res<Ghosts>>, mut text: Single<&mut Text, With<TimesText>>) {
     let timer = *car;
     let mut lines = Vec::new();
     if timer.at.is_some() {
         if race.phase == Phase::Off {
             lines.push(format!("lap {}   {}", timer.laps + 1, timer.running().map_or("-:--.---".into(), clock)));
+            if let Some(gap) = ghosts.and_then(|g| g.gap).filter(|_| timer.running().is_some_and(|t| t > 1.0)) {
+                lines.push(format!("ghost     {gap:+.2}"));
+            }
         } else {
             lines.push(format!("race   {}", clock(race.clock)));
         }

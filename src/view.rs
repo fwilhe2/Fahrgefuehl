@@ -126,13 +126,18 @@ pub fn chase(
     game: Res<Game>,
     race: Res<Race>,
     mut kick: Local<f32>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
     let (mut cam_tf, mut projection, mut chase, blur) = camera.into_inner();
+    let back = keys.pressed(KeyCode::KeyQ) || pads.iter().any(|p| p.pressed(GamepadButton::RightThumb));
     if let Some(mut blur) = blur {
-        blur.shutter_angle = settings.motion_blur;
-        blur.samples = if settings.motion_blur > 0.0 { 2 } else { 0 };
+        // Looking back, the road rushing by would drag the car's colour along.
+        let shutter = if back { 0.0 } else { settings.motion_blur };
+        blur.shutter_angle = shutter;
+        blur.samples = if shutter > 0.0 { 2 } else { 0 };
     }
 
     let forward = car_tf.rotation * Vec3::NEG_Z;
@@ -189,6 +194,12 @@ pub fn chase(
             cam_tf.translation = car_tf.transform_point(Vec3::new(0.0, 0.75, -0.6));
             cam_tf.rotation = car_tf.rotation;
         }
+    }
+    // Held: a look over the shoulder.
+    if back {
+        let ahead = Quat::from_rotation_y(chase.yaw) * Vec3::NEG_Z;
+        cam_tf.translation = car_pos + ahead * 6.0 + Vec3::Y * 1.7;
+        cam_tf.look_at(car_pos + Vec3::Y * 0.7 - ahead * 4.0, Vec3::Y);
     }
     if game.mode == Mode::Menu {
         // Slowly round the parked car, which stands right of the menu.

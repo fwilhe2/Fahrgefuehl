@@ -9,7 +9,7 @@ use crate::{
     bodywork::Livery,
     car::{CarSpec, CarState},
     circuit::LapTimer,
-    controls::Player,
+    controls::{Bot, Player},
     game::{Banner, Game, Mode},
 };
 
@@ -47,10 +47,14 @@ struct Lap {
 }
 
 #[derive(Resource, Default)]
-struct Ghosts {
+pub struct Ghosts {
+    /// Seconds behind the best lap at this place on the road.
+    pub gap: Option<f32>,
     best: Option<Lap>,
     current: Lap,
     laps: u32,
+    /// The bot had the wheel in this lap: it doesn't count.
+    helped: bool,
 }
 
 /// The see-through car that drives the best lap.
@@ -103,6 +107,7 @@ fn drifts(time: Res<Time>, car: Single<&CarState, With<Player>>, mut drifts: Res
 fn ghost(
     mut commands: Commands,
     game: Res<Game>,
+    bot: Res<Bot>,
     mut ghosts: ResMut<Ghosts>,
     mut banner: ResMut<Banner>,
     car: Single<(&Transform, &LapTimer, &CarSpec, &CarState), With<Player>>,
@@ -112,23 +117,30 @@ fn ghost(
     if game.mode != Mode::TimeTrial {
         ghosts.current.poses.clear();
         ghosts.laps = 0;
+        ghosts.gap = None;
         for (entity, ..) in &shown {
             commands.entity(entity).despawn();
         }
         return;
     }
+    // A scripted run may race its own ghost, but never your record.
+    let scripted = std::env::var_os("RACING_DRIVE").is_some();
+    ghosts.helped |= bot.0 && !scripted;
     // A lap just done?
     if timer.laps != ghosts.laps {
         ghosts.laps = timer.laps;
         let mut lap = std::mem::take(&mut ghosts.current);
+        let helped = std::mem::replace(&mut ghosts.helped, bot.0 && !scripted);
         if timer.laps > 0
             && let Some(time) = timer.last
         {
             lap.time = time;
             let whole = lap.poses.len() as f32 > time * GHOST_HZ * 0.9;
-            if whole && ghosts.best.as_ref().is_none_or(|b| time < b.time) {
+            if whole && !helped && ghosts.best.as_ref().is_none_or(|b| time < b.time) {
                 banner.say(format!("BEST LAP {}", crate::circuit::clock(time)), Color::srgb(0.45, 1.0, 0.55), 3.0);
-                if let Err(e) = save(&lap) {
+                if !scripted
+                    && let Err(e) = save(&lap)
+                {
                     warn!("could not save the best lap: {e}");
                 }
                 ghosts.best = Some(lap);
@@ -147,10 +159,23 @@ fn ghost(
         ghosts.current.poses.push((transform.translation.to_array(), transform.rotation.to_array()));
     }
 
+    // When was the best lap here? Looked for five seconds either way.
+    ghosts.gap = ghosts.best.as_ref().and_then(|best| {
+        let from = due.saturating_sub(150);
+        let near = best.poses.iter().enumerate().skip(from).take(300);
+        let far = |p: &([f32; 3], [f32; 4])| Vec3::from_array(p.0).distance_squared(transform.translation);
+        let (k, pose) = near.min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
+        // Between poses: how far past that one, at the speed it had.
+        let next = best.poses.get(k + 1)?;
+        let step = Vec3::from_array(next.0) - Vec3::from_array(pose.0);
+        let part = (transform.translation - Vec3::from_array(pose.0)).dot(step) / step.length_squared().max(1e-3);
+        Some(now - (k as f32 + part.clamp(-1.0, 1.0)) / GHOST_HZ)
+    });
+
     let Some(best) = &ghosts.best else { return };
     let Ok((_, mut at, mut visible, mut look)) = shown.single_mut() else {
         if shown.is_empty() {
-            commands.spawn((Ghost, spec.clone(), CarState::default(), Livery { paint: Color::srgb(0.5, 0.8, 1.0), stripes: None, ghost: true }, Transform::from_xyz(0.0, -50.0, 0.0)));
+            commands.spawn((Ghost, spec.clone(), CarState::default(), Livery { paint: Color::srgb(0.5, 0.8, 1.0), stripes: None, ghost: true }, Transform::from_xyz(0.0, -50.0, 0.0), Visibility::Hidden));
         }
         return;
     };

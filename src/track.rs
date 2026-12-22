@@ -103,7 +103,7 @@ pub fn spawn_features(commands: &mut Commands) {
         let z = -30.0 * k as f32;
         for side in [-1.0, 1.0] {
             let h = 3.0 + 10.0 * hash(k * 2 + (side > 0.0) as u32);
-            let color = Color::srgb(0.3 + 0.2 * hash(k + 7), 0.35, 0.42);
+            let color = Color::srgb(0.34, 0.37, 0.42).mix(&Color::srgb(0.62, 0.63, 0.62), hash(k + 7));
             block(commands, Vec3::new(1.5, h, 1.5), color, Transform::from_xyz(side * 30.0, h / 2.0, z - 15.0));
         }
     }

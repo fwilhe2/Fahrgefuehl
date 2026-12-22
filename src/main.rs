@@ -166,9 +166,10 @@ fn main() {
     .insert_resource(circuit)
     .add_systems(Update, circuit::switch_ground);
     if let Ok(path) = std::env::var("RACING_SCREENSHOT") {
-        // One time or several, `3,8.5`: out.png, then out-2.png and so on.
+        // In the game's own seconds, once loaded: a slow machine takes the
+        // same pictures. One time or several, `3,8.5`: out.png, then out-2.png and so on.
         let after: Vec<f32> = std::env::var("RACING_SHOT_AFTER").unwrap_or("3".into()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
-        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<usize>, mut exit: MessageWriter<AppExit>| {
+        app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Virtual>>, mut taken: Local<usize>, mut exit: MessageWriter<AppExit>| {
             let t = time.elapsed_secs();
             if after.get(*taken).is_some_and(|at| t > *at) {
                 *taken += 1;

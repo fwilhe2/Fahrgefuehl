@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, race::{Race, Skill}, shaders::Patched, sky::Mood, sound::Muted, tracks::TRACKS};
+use crate::{game::Game, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -46,11 +46,13 @@ struct Saved {
     mood: Mood,
     /// The circuit, by its key.
     track: String,
+    /// Where on the autobahn one stopped, km.
+    left_at: f64,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into() }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0 }
     }
 }
 
@@ -83,6 +85,9 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     game.paint = saved.paint;
     let track = std::env::var("RACING_LEVEL").ok().unwrap_or(saved.track);
     game.track = TRACKS.iter().position(|t| t.key == track).unwrap_or(0);
+    // An hour is long: the menu offers to go on.
+    game.left_at = saved.left_at;
+    game.from = if saved.left_at > 0.0 { route::stops().len() } else { 0 };
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
@@ -111,6 +116,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         laps: race.laps,
         mood: *mood,
         track: TRACKS[game.track].key.into(),
+        left_at: game.left_at,
     };
     if last.is_none() {
         *last = Some(now);

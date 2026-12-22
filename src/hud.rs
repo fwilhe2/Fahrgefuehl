@@ -13,6 +13,7 @@ use crate::{
     letters,
     level::Level,
     race::{Phase, Race, Racer},
+    route,
     replay::Tape,
     score::{Drifts, Ghost, Ghosts},
 };
@@ -107,6 +108,12 @@ fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>
             (Some(chart), Some(image))
         }
         (None, Level::Stadium) => (Some(Chart(-crate::stadium::HALF, crate::stadium::HALF)), Some(crate::stadium::map_image())),
+        (None, Level::Autobahn) => {
+            let (low, high) = route::chart();
+            let chart = Chart(low, high);
+            let image = route::map_image(|p| from_map(&chart, p));
+            (Some(chart), Some(image))
+        }
         _ => (None, None),
     };
     panel.display = if chart.is_some() { Display::Flex } else { Display::None };
@@ -210,6 +217,11 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut fonts: R
 pub fn on_map(&Chart(low, high): &Chart, at: Vec2) -> Vec2 {
     let size = (high - low).max_element() * 1.16;
     (at - (low + high) / 2.0) / size + 0.5
+}
+
+/// And back.
+fn from_map(&Chart(low, high): &Chart, p: Vec2) -> Vec2 {
+    (p - 0.5) * (high - low).max_element() * 1.16 + (low + high) / 2.0
 }
 
 fn map_image(circuit: &Circuit, chart: &Chart) -> Image {
@@ -447,6 +459,7 @@ fn middle(
 fn map(
     mut commands: Commands,
     chart: Res<Chart>,
+    level: Res<Level>,
     others: Query<(Entity, &Transform, &OnMap), Without<CarState>>,
     panel: Single<Entity, With<MapPanel>>,
     cars: Query<(Entity, &Transform, Option<&Livery>, Has<Player>, Has<Ghost>), With<CarState>>,
@@ -461,7 +474,8 @@ fn map(
             color.set_if_neq(BackgroundColor(shown.0));
             continue;
         }
-        let Ok((_, transform, livery, you, _)) = cars.get(*car) else {
+        // On the map of a country a car is no place.
+        let Some((_, transform, livery, you, _)) = cars.get(*car).ok().filter(|_| *level != Level::Autobahn) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -477,7 +491,7 @@ fn map(
         }
     }
     let others = others.iter().map(|(e, ..)| (e, false, false));
-    for (car, you, ghost) in cars.iter().map(|(e, _, _, you, ghost)| (e, you, ghost)).chain(others) {
+    for (car, you, ghost) in cars.iter().filter(|_| *level != Level::Autobahn).map(|(e, _, _, you, ghost)| (e, you, ghost)).chain(others) {
         if seen.contains(&car) {
             continue;
         }

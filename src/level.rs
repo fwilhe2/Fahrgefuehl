@@ -49,7 +49,8 @@ impl Level {
             Level::Track(_) => circuit.map_or(Transform::from_xyz(0.0, 0.8, 0.0), Circuit::grid),
             Level::Playground => crate::playground::START,
             Level::Stadium => crate::stadium::START,
-            Level::Autobahn => crate::autobahn::start(),
+            // Depends on where along it one begins: see there.
+            Level::Autobahn => Transform::IDENTITY,
         }
     }
 }

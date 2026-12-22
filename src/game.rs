@@ -14,6 +14,7 @@ use crate::{
     loading,
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
+    route,
     settings::{Graphics, Quality},
     sky::Mood,
     sound::Muted,
@@ -52,10 +53,22 @@ pub struct Game {
     pub paint: usize,
     /// The circuit chosen, of [`TRACKS`].
     pub track: usize,
+    /// Where a drive down the autobahn starts: one of the cities, or, after
+    /// the last, where one stopped.
+    pub from: usize,
+    /// Where one stopped, km from Flensburg.
+    pub left_at: f64,
     /// Over the results, where they are not a race's.
     pub headline: String,
     /// The race's result is up.
     pub results: bool,
+}
+
+impl Game {
+    /// Where on the autobahn to start, km from Flensburg.
+    pub fn autobahn_from(&self) -> f64 {
+        route::stops().get(self.from).map_or(self.left_at, |s| s.km)
+    }
 }
 
 /// A few words for a moment, in the middle.
@@ -106,7 +119,7 @@ impl Plugin for GamePlugin {
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
-        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, headline: String::new(), results: false })
+        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, headline: String::new(), results: false })
             .insert_resource(Wanted(Some(first)))
             .init_resource::<Banner>()
             .init_resource::<Menu>()
@@ -164,6 +177,7 @@ fn enter(world: &mut World, mut frames: Local<u32>, mut been: Local<bool>) {
             Some(circuit) if mode == Mode::Menu => circuit.along(-13.0),
             // Wherever along it one was.
             None if mode == Mode::Menu && level == Level::Autobahn => autobahn::lay_by(world, player),
+            _ if level == Level::Autobahn => autobahn::start(world),
             _ => level.start(circuit),
         }
     };
@@ -177,6 +191,10 @@ fn enter(world: &mut World, mut frames: Local<u32>, mut been: Local<bool>) {
     }
     *world.resource_mut::<Drifts>() = Drifts::default();
     let mut game = world.resource_mut::<Game>();
+    if game.mode == Mode::Autobahn && mode == Mode::Menu && game.left_at > 0.0 {
+        // Next time from here.
+        game.from = route::stops().len();
+    }
     game.mode = mode;
     game.paused = false;
     game.results = false;
@@ -235,7 +253,10 @@ impl Item {
             Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
             Item::Playground => "Playground".into(),
             Item::Stadium => "Stadium: car football".into(),
-            Item::Autobahn => "Autobahn: endless".into(),
+            Item::Autobahn => match route::stops().get(game.from) {
+                Some(city) => format!("Autobahn  < {} >", city.name),
+                None => format!("Autobahn  < on from km {:.0} >", game.left_at),
+            },
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
@@ -329,6 +350,11 @@ fn choose(
             race.skill = Skill::ALL[(k + step).rem_euclid(3) as usize];
         }
         Item::Track if step != 0 => game.track = (game.track as i32 + step).rem_euclid(TRACKS.len() as i32) as usize,
+        Item::Autobahn if left || right => {
+            // The last choice only after a drive.
+            let n = route::stops().len() as i32 + (game.left_at > 0.0) as i32;
+            game.from = (game.from as i32 + step).rem_euclid(n) as usize;
+        }
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
         Item::Paint if step != 0 => {
             game.paint = (game.paint as i32 + step).rem_euclid(PAINTS.len() as i32) as usize;
@@ -550,7 +576,7 @@ mod tests {
             .init_resource::<Graphics>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
-            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, headline: String::new(), results: false })
+            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, headline: String::new(), results: false })
             .add_systems(Update, choose);
         app.world_mut().spawn(Window::default());
         app

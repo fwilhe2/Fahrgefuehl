@@ -1,8 +1,7 @@
-//! An autobahn without an end: three lanes and a hard shoulder each way,
-//! no speed limit, and other people on it.
+//! The autobahn from Flensburg to Konstanz: three lanes and a hard shoulder
+//! each way, no speed limit, and other people on it.
 //!
-//! Where the road goes is a formula of how far along it is, so any piece of
-//! it can be built from nothing but its number, and is the same each time.
+//! Where the road goes is a formula (see `route`), so any piece of it can be built from nothing but its number, and is the same each time.
 //! Pieces are built on other threads ahead of the car and dropped behind
 //! it. So that they can go on for ever, the world has a floating origin, as
 //! in tranquility: `f32` is only good to a millimetre for some kilometres,
@@ -28,9 +27,10 @@ use crate::{
     circuit::steer_to,
     controls::{Bot, Player},
     game::{Banner, Game, Mode},
-    hud::Notes,
+    hud::{Notes, OnMap},
     juice,
     landmarks::{self, Rotor},
+    letters,
     level::{self, Build, Level, Part},
     particles::{self, Stays},
     roadside::{self, Shines},
@@ -101,9 +101,11 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Where the render's and the physics' zero is in the world (x and z), and
 /// the pieces of road there are now.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Road {
     pub origin: DVec2,
+    /// Where the drive began, and which way.
+    begin: (f64, f32),
     pieces: HashMap<i64, Piece>,
 }
 
@@ -112,7 +114,19 @@ enum Piece {
     Here(Vec<Entity>),
 }
 
+impl Default for Road {
+    fn default() -> Self {
+        Self::from_km(0.0, 1.0)
+    }
+}
+
 impl Road {
+    /// A road whose zero is near a place on it.
+    fn from_km(km: f64, way: f32) -> Self {
+        let t = route::at(km * 1000.0);
+        Self { origin: (on_road(t, 0.0).xz() / GRAIN).round() * GRAIN, begin: (t, way), pieces: HashMap::new() }
+    }
+
     fn world(&self, at: Vec3) -> DVec3 {
         at.as_dvec3() + self.zero()
     }
@@ -126,14 +140,17 @@ impl Road {
     }
 }
 
-/// On the hard shoulder at the very start.
-pub fn start() -> Transform {
-    pose(&Road::default(), 0.0, SHOULDER, 1.0)
+/// On the hard shoulder where the drive begins.
+pub fn start(world: &World) -> Transform {
+    let fresh = Road::default();
+    let road = world.get_resource::<Road>().unwrap_or(&fresh);
+    let (t, way) = road.begin;
+    pose(road, t, way * SHOULDER, way)
 }
 
 /// On the hard shoulder beside where the car is.
 pub fn lay_by(world: &World, car: Entity) -> Transform {
-    let (Some(road), Some(at)) = (world.get_resource::<Road>(), world.get::<Position>(car)) else { return start() };
+    let (Some(road), Some(at)) = (world.get_resource::<Road>(), world.get::<Position>(car)) else { return start(world) };
     let (t, u) = locate(road.world(at.0));
     let way = if u < 0.0 { -1.0 } else { 1.0 };
     pose(road, t, way * SHOULDER, way)
@@ -395,10 +412,6 @@ fn clearing(k: i64, u: f32) -> bool {
     bridge || village(k).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
 }
 
-const CITIES: [&str; 8] = ["LEIPZIG", "NÜRNBERG", "MÜNCHEN", "STUTTGART", "KASSEL", "HANNOVER", "HAMBURG", "BERLIN"];
-/// How many pieces it is from one city to the next.
-const LEG: i64 = 80;
-
 /// Signs, bridges, noise walls, villages: what piece `k` has beside and
 /// over it.
 fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
@@ -443,18 +456,15 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
                 things.cuboid(facing(t, u, 4.0, way), Vec3::new(0.45, 9.0, 0.45), steel);
             }
             things.cuboid(facing(t, way * 9.2, 8.2, way), Vec3::new(18.8, 0.5, 0.4), steel);
-            // Going this way, the legs count up or down.
-            let leg = if way > 0.0 { k.div_euclid(LEG) + 1 } else { k.div_euclid(LEG) };
-            for n in 0..2i64 {
-                let stop = leg + n * way as i64;
-                let far = ((route::along((stop * LEG) as f64 * PIECE) - route::along(t)).abs() / 1000.0).round().max(1.0);
-                let city = CITIES[stop.rem_euclid(CITIES.len() as i64) as usize];
+            let here = route::along(t) / 1000.0;
+            for (n, city) in route::next(here, way).into_iter().take(2).enumerate() {
+                let far = (city.km - here).abs().round().max(1.0);
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
                 for (w, h, x, y) in [(8.0, 0.08, 0.0, 1.38), (8.0, 0.08, 0.0, -1.38), (0.08, 2.76, -3.98, 0.0), (0.08, 2.76, 3.98, 0.0)] {
                     things.cuboid(board * Transform::from_xyz(x, y, 0.06), Vec3::new(w, h, 0.02), white);
                 }
-                things.text(board * Transform::from_xyz(0.0, 0.62, 0.075), city, 0.88, white);
+                things.text(board * Transform::from_xyz(0.0, 0.62, 0.075), city.name, 0.88, white);
                 things.text(board * Transform::from_xyz(0.0, -0.66, 0.075), &format!("{far} KM"), 0.80, white);
             }
         }
@@ -466,6 +476,24 @@ fn furnish(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i
                 things.cuboid(facing(t, 21.0, 1.6, way), Vec3::new(0.18, 4.6, 4.02), color);
                 things.cuboid(facing(t - 2.0, 21.0, 1.7, way), Vec3::new(0.32, 4.9, 0.25), steel);
             }
+        }
+    }
+    // Every city has its name beside the road.
+    for city in route::stops() {
+        let s = city.km * 1000.0;
+        if !(route::along(from)..route::along(from + PIECE)).contains(&s) {
+            continue;
+        }
+        for way in [1.0f32, -1.0] {
+            let at = facing(route::at(s), way * 21.5, 0.0, way);
+            let wide = letters::width(city.name, 1.1) + 1.4;
+            for side in [-1.0f32, 1.0] {
+                things.cuboid(at * Transform::from_xyz(side * wide * 0.35, 1.6, -0.12), Vec3::new(0.16, 5.0, 0.16), steel);
+            }
+            things.cuboid(at * Transform::from_xyz(0.0, 3.4, -0.05), Vec3::new(wide, 2.0, 0.10), steel);
+            things.cuboid(at * Transform::from_xyz(0.0, 3.4, -0.01), Vec3::new(wide, 2.0, 0.10), white);
+            things.cuboid(at * Transform::from_xyz(0.0, 3.4, 0.02), Vec3::new(wide - 0.14, 1.86, 0.10), blue);
+            things.text(at * Transform::from_xyz(0.0, 3.4, 0.085), city.name, 1.1, white);
         }
     }
     // A bridge across, with a van on it as often as not.
@@ -816,6 +844,11 @@ struct Trip {
     fastest: f32,
     passed: u32,
     close: u32,
+    /// Since the first metre, s.
+    time: f32,
+    /// 1 southwards.
+    way: f32,
+    arrived: bool,
     seed: u32,
 }
 
@@ -846,23 +879,47 @@ impl Plugin for AutobahnPlugin {
     }
 }
 
-/// A new road from its beginning, a few pieces of it at once.
-fn open(mut commands: Commands) {
-    commands.insert_resource(Road::default());
-    commands.insert_resource(Trip::default());
+/// A new road from where the menu says. `RACING_KM=94` starts there.
+fn open(mut commands: Commands, game: Option<Res<Game>>) {
+    let set = std::env::var("RACING_KM").ok().and_then(|k| k.trim().parse().ok());
+    let km = set.unwrap_or(game.map_or(0.0, |g| g.autobahn_from()));
+    // From the southern end the way leads north.
+    let way = if km >= route::length() { -1.0 } else { 1.0 };
+    commands.insert_resource(Road::from_km(km, way));
+    commands.insert_resource(Trip { way, ..default() });
+    commands.spawn((Name::new("Where we are"), Here, Stays, OnMap(Color::srgb(1.0, 0.15, 0.1)), Transform::default()));
 }
 
-fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, game: Res<Game>) {
+/// The dot on the map of the country.
+#[derive(Component)]
+struct Here;
+
+fn notes(trip: Res<Trip>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut here: Query<&mut Transform, With<Here>>) {
     if game.mode != Mode::Autobahn {
         return;
     }
-    let lines = vec![
-        format!("km  {:.1}", trip.was.unwrap_or(0.0).abs() / 1000.0),
-        format!("driven  {:.1} km", trip.driven / 1000.0),
-        format!("top speed  {:.0} km/h", trip.fastest * 3.6),
-        format!("overtaken  {}", trip.passed),
-        format!("close calls  {}", trip.close),
-    ];
+    let Some(km) = trip.was.map(|s| s / 1000.0) else { return };
+    for mut dot in &mut here {
+        let at = route::on_map(km);
+        dot.translation = Vec3::new(at.x, 0.0, at.y);
+    }
+    // To be gone on from another day; whole kilometres, not to write a file
+    // all the time.
+    if trip.driven > 1000.0 && game.left_at != km.floor() {
+        game.left_at = km.floor();
+    }
+    let clock = |s: f32| format!("{}:{:02}:{:02}", s as i32 / 3600, s as i32 / 60 % 60, s as i32 % 60);
+    let ends = route::stops();
+    let (goal, left) = if trip.way > 0.0 { (ends[ends.len() - 1].name, route::length() - km) } else { (ends[0].name, km) };
+    let mut lines = vec![if trip.arrived { format!("{goal}, after {}", clock(trip.time)) } else { format!("{goal}  {:.*} km", (left < 10.0) as usize, left.max(0.0)) }];
+    if let Some(city) = route::next(km, trip.way).first() {
+        lines.push(format!("{}  {:.1} km", city.name, (city.km - km).abs()));
+    }
+    lines.extend([
+        format!("driven  {:.1} km   {}", trip.driven / 1000.0, clock(trip.time)),
+        format!("average {:.0}, top {:.0} km/h", trip.driven as f32 / trip.time.max(1.0) * 3.6, trip.fastest * 3.6),
+        format!("overtaken {}, close {}", trip.passed, trip.close),
+    ]);
     if notes.0 != lines {
         notes.0 = lines;
     }
@@ -976,7 +1033,25 @@ fn traffic(
     }
     let (my_t, my_u) = locate(road.world(player.0.0));
     let my_speed = player.1.0.dot(forward(my_t).as_vec3());
+    if trip.driven > 1.0 && !trip.arrived {
+        trip.time += dt;
+    }
+    if my_speed.abs() > 3.0 {
+        trip.way = my_speed.signum();
+    }
     let now = route::along(my_t);
+    if let (Some(was), Some(banner)) = (trip.was, &mut banner) {
+        let passed = |km: f64| (was - km * 1000.0) * (now - km * 1000.0) < 0.0;
+        if let Some(city) = route::stops().iter().find(|s| passed(s.km)) {
+            let end = if trip.way > 0.0 { route::length() } else { 0.0 };
+            if city.km == end && trip.driven > 20_000.0 && !trip.arrived {
+                trip.arrived = true;
+                banner.say(format!("{} REACHED", city.name), Color::srgb(1.0, 0.85, 0.3), 8.0);
+            } else {
+                banner.say(city.name, Color::WHITE, 3.0);
+            }
+        }
+    }
     // Set back on the road, or beside another, it has not driven there.
     trip.driven += trip.was.map_or(0.0, |was| (now - was).abs()).min(5.0);
     trip.was = Some(now);
@@ -1186,7 +1261,8 @@ mod tests {
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / PHYSICS_HZ)))
             .insert_resource(Road::default())
             .insert_resource(Bot(bot));
-        let car = app.world_mut().spawn((car_bundle(CarSpec::default(), start()), LapTimer::default(), Player)).id();
+        let from = start(app.world());
+        let car = app.world_mut().spawn((car_bundle(CarSpec::default(), from), LapTimer::default(), Player)).id();
         app.finish();
         app.cleanup();
         (app, car)
@@ -1222,7 +1298,7 @@ mod tests {
     fn the_world_moves_and_nobody_notices() {
         let (mut app, car) = app(true);
         let mut before: Option<(Vec3, f32, bool)> = None;
-        let (mut moves, mut origin) = (0, DVec2::ZERO);
+        let (mut moves, mut origin) = (0, app.world().resource::<Road>().origin);
         for step in 0..(150.0 * PHYSICS_HZ) as usize {
             app.update();
             let world = app.world();

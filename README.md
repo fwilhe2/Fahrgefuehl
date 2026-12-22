@@ -14,6 +14,7 @@ RACING_TRACE=jump cargo run -- bench-jump   # …every step of each landing (or 
 cargo run -- bench-wall           # only the walls: glancing off, leaning on them
 cargo run -- bench-race           # races headless: finishing order, contacts, the cost of six cars
 cargo run -- bench-race-cost      # what the physics of six cars costs a step
+cargo run -- bench-brake          # full brakes, straight and in a turn: distance, g, how far it turns
 cargo run -- bench-steer          # steering steps at speed: response, overshoot, letting go
 cargo run -- bench-lap            # the bot drives three laps of the circuit: lap times to compare tunings
 cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded drive, headless

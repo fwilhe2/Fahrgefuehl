@@ -118,6 +118,10 @@ fn main() {
         bench::steering(&starting_spec(args.get(1).map(String::as_str)));
         return;
     }
+    if args.first().map(String::as_str) == Some("bench-brake") {
+        bench::braking(&starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
     if args.first().map(String::as_str) == Some("bench-race") {
         bench::race(&starting_spec(args.get(1).map(String::as_str)));
         return;

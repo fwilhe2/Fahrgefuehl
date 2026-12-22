@@ -163,6 +163,9 @@ pub struct CarSpec {
     pub brake_g: f32,
     /// Share of braking on the front axle.
     pub brake_bias: f32,
+    /// Braking with the stick turned pulls the nose in: at full brakes and
+    /// full stick the car is asked to turn this share tighter.
+    pub brake_turn: f32,
 
     // Aero
     /// Drag force per speed², N/(m/s)².
@@ -241,15 +244,15 @@ impl Default for CarSpec {
             rebound_damping: 0.9,
             roll_bar_front: 0.5,
             roll_bar_rear: 0.25,
-            roll_center: 0.15,
+            roll_center: 0.45,
 
-            grip: 1.2,
+            grip: 1.75,
             grip_rear: 0.96,
             peak_slip_deg: 8.0,
             slide_grip: 0.78,
             falloff_deg: 14.0,
             load_sensitivity: 0.15,
-            combined_slip: 0.8,
+            combined_slip: 0.45,
             rolling_resistance: 0.012,
 
             peak_torque: 460.0,
@@ -267,11 +270,12 @@ impl Default for CarSpec {
             traction_limit: 0.9,
             engine_brake: 0.08,
 
-            brake_g: 1.3,
-            brake_bias: 0.65,
+            brake_g: 2.6,
+            brake_bias: 0.6,
+            brake_turn: 0.25,
 
             drag: 0.6,
-            downforce: 0.8,
+            downforce: 2.0,
             downforce_front: 0.45,
 
             steer_lock_deg: 32.0,
@@ -280,7 +284,7 @@ impl Default for CarSpec {
             countersteer: 0.5,
             turn_in: 0.4,
             slip_stability: 1.0,
-            steer_time: 0.12,
+            steer_time: 0.08,
             yaw_stability: 3.0,
             handbrake_grip: 0.35,
             handbrake_recovery: 0.6,
@@ -289,7 +293,7 @@ impl Default for CarSpec {
             drift_assist: 0.8,
             drift_angle_deg: 32.0,
             drift_entry_deg: 10.0,
-            drift_keep_speed: 0.6,
+            drift_keep_speed: 0.75,
             steer_to_grip: 0.6,
             boost_push: 6.0,
             boost_time: 4.0,
@@ -348,13 +352,18 @@ impl CarSpec {
         (self.steer_lock_deg * half / (half + speed.abs())).to_radians().max(self.steer_min_deg.to_radians())
     }
 
+    /// The side acceleration the tyres can hold at this speed, m/s²: their
+    /// grip on the car's weight and on the downforce.
+    pub fn cornering(&self, speed: f32) -> f32 {
+        self.grip * (self.gravity() + self.downforce * speed * speed / self.mass)
+    }
+
     /// The yaw rate full stick asks for at this forward speed, rad/s: the
     /// tightest turn the lock allows, or the tyres can hold.
     pub fn max_yaw(&self, speed: f32) -> f32 {
         let v = speed.abs();
         let geometric = v * self.steer_lock(speed).tan() / self.wheelbase;
-        let grip = self.grip * self.gravity() / v.max(1.0);
-        geometric.min(grip)
+        geometric.min(self.cornering(speed) / v.max(1.0))
     }
 
     /// The stick asks for a turn, not a wheel angle: a share of
@@ -367,7 +376,7 @@ impl CarSpec {
         let geometric = (self.wheelbase * yaw / v).atan();
         // The slip the front tyres need for that much side force, from the
         // curve's rising half: share = x(2 − x).
-        let share = (v * yaw / (self.grip * self.gravity())).min(1.0);
+        let share = (v * yaw / self.cornering(speed)).min(1.0);
         let slip = (1.0 - (1.0 - share).sqrt()) * self.steer_to_grip * self.peak_slip_deg.to_radians();
         let wheel = (geometric + slip).min(self.steer_lock(speed).max(geometric));
         (wheel * stick.signum(), -yaw * stick.signum() * speed.signum())
@@ -898,7 +907,7 @@ pub fn drive(
             // Rotation beyond that, in the same direction, is damped hard,
             // which is what keeps the car from swinging past the turn;
             // rotation short of it is helped along, more gently.
-            let target = asked_yaw;
+            let target = asked_yaw * (1.0 + spec.brake_turn * brake * state.steer.abs());
             state.yaw_target = target;
             let excess = state.yaw_rate - target;
             let handbrake = if input.handbrake > 0.5 { 0.2 } else { 1.0 };

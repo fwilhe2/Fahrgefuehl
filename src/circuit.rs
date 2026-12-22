@@ -217,8 +217,8 @@ fn walk(layout: &[Segment]) -> (Vec2, Vec<Sample>) {
 /// The fastest the racing line can be driven at each sample: what its
 /// bend allows, and braking for the bends after it.
 fn speed_plan(samples: &[Sample], ideal: &[f32]) -> Vec<f32> {
-    const LATERAL: f32 = 14.0;
-    const BRAKING: f32 = 11.5;
+    const LATERAL: f32 = 20.5;
+    const BRAKING: f32 = 19.0;
     let n = samples.len();
     let at = |i: usize| (samples[i % n].pos + samples[i % n].right * ideal[i % n]).xz();
     // The line's bend, over 12 m either way.

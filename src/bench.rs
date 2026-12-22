@@ -719,6 +719,30 @@ pub fn steering(spec: &CarSpec) {
     }
 }
 
+/// Stopping: straight, and with the stick turned. How hard it slows, how
+/// far it turns meanwhile, and whether it stays pointing forward.
+pub fn braking(spec: &CarSpec) {
+    println!("\nbraking: full brakes from t=0, stick as given");
+    println!("  km/h  stick   to 60 km/h   metres   mean g   turned°   body° max");
+    for speed_kmh in [120.0, 200.0] {
+        for stick in [0.0, 0.5, 1.0] {
+            let mut sim = Sim::new(spec, speed_kmh / 3.6);
+            sim.trace = tracing(&format!("brake{speed_kmh:.0}-{stick}"));
+            let (start, mut last) = (sim.snap(), sim.snap());
+            let (mut turned, mut body, mut metres) = (0.0f32, 0.0f32, 0.0f32);
+            while kmh(last.state_speed) > 60.0 && sim.t < 8.0 {
+                let s = sim.step(CarInput { brake: 1.0, steer: stick, ..default() });
+                metres += (s.position - last.position).with_y(0.0).length();
+                turned -= s.yaw_rate * DT;
+                body = body.max(s.body_slip.abs());
+                last = s;
+            }
+            let g = (start.state_speed - last.state_speed) / sim.t / 9.81;
+            println!("  {speed_kmh:>4.0}  {stick:>5.2}   {:>8.2} s   {metres:>6.0}   {g:>6.2}   {turned:>7.0}   {body:>6.1}", sim.t);
+        }
+    }
+}
+
 /// A race headless: the player's car driven by the bot at a rival's pace
 /// from the back of the grid. Who wins, who touches what, and what six
 /// cars cost.

@@ -40,10 +40,10 @@ impl Default for InputTuning {
         Self {
             deadzone: 0.08,
             steer_exponent: 1.6,
-            key_steer_rise: 5.0,
-            key_steer_fall: 9.0,
-            key_pedal_rise: 6.0,
-            key_pedal_fall: 10.0,
+            key_steer_rise: 7.0,
+            key_steer_fall: 12.0,
+            key_pedal_rise: 14.0,
+            key_pedal_fall: 16.0,
         }
     }
 }

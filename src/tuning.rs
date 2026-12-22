@@ -251,8 +251,9 @@ fn tuning_panel(
                 }
             });
             egui::CollapsingHeader::new("Brakes and aero").show(ui, |ui| {
-                slider(ui, &mut s.brake_g, 0.3..=2.5, "brakes (g)");
+                slider(ui, &mut s.brake_g, 0.3..=4.0, "brakes (g)");
                 slider(ui, &mut s.brake_bias, 0.3..=0.9, "brake bias front");
+                slider(ui, &mut s.brake_turn, 0.0..=1.0, "brakes tighten the turn");
                 slider(ui, &mut s.drag, 0.0..=2.0, "drag");
                 slider(ui, &mut s.downforce, 0.0..=4.0, "downforce");
                 slider(ui, &mut s.downforce_front, 0.0..=1.0, "downforce front");
@@ -277,6 +278,7 @@ fn tuning_panel(
                 slider(ui, &mut view.drift_look, 0.0..=1.0, "look along drift");
                 slider(ui, &mut view.vertical_follow, 4.0..=40.0, "vertical follow (1/s)");
                 slider(ui, &mut view.shake, 0.0..=2.0, "shake");
+                slider(ui, &mut view.push, 0.0..=2.0, "moves with the g-forces");
                 slider(ui, &mut view.motion_blur, 0.0..=1.5, "motion blur (shutter)");
             });
         });

@@ -72,15 +72,16 @@ fn knocks(
     knocks.seen = (state.thumps, state.wall_hits);
     knocks.level = (knocks.level * (-6.0 * dt).exp()).max(hit);
     shake.trauma = (shake.trauma - 1.4 * dt).max(0.0).max(hit).min(1.0);
-    // Speed, boost and rough ground buzz.
+    // Speed, boost, hard braking and rough ground buzz.
+    let braking = (-state.accel.x - 1.0).clamp(0.0, 1.0) * state.brake;
     let rough = state.wheels.iter().any(|w| w.soft) as i32 as f32 * (state.speed.abs() / 25.0).min(1.0) * 1.4;
-    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0) + rough + 1.1 * knocks.kerb + state.boosting as i32 as f32 * 0.8;
+    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0) + rough + 0.6 * braking + 1.1 * knocks.kerb + state.boosting as i32 as f32 * 0.8;
 }
 
 /// The body leans and pitches with the g-forces, on top of what the
 /// physics' own roll shows: degrees per g.
-const LEAN_ROLL: f32 = 2.5;
-const LEAN_PITCH: f32 = 1.5;
+const LEAN_ROLL: f32 = 2.0;
+const LEAN_PITCH: f32 = 1.8;
 
 fn lean(time: Res<Time>, cars: Query<(Entity, &CarState, &Children)>, mut bodies: Query<&mut Transform, With<BodyLook>>, mut leans: Local<EntityHashMap<Vec2>>) {
     let k = 1.0 - (-8.0 * time.delta_secs()).exp();
@@ -90,8 +91,8 @@ fn lean(time: Res<Time>, cars: Query<(Entity, &CarState, &Children)>, mut bodies
         *smooth = smooth.lerp(state.accel, k);
         for child in children.iter() {
             if let Ok(mut transform) = bodies.get_mut(child) {
-                let roll = (LEAN_ROLL * smooth.y.clamp(-2.0, 2.0)).to_radians();
-                let pitch = (LEAN_PITCH * smooth.x.clamp(-2.0, 2.0)).to_radians();
+                let roll = (LEAN_ROLL * smooth.y.clamp(-3.0, 3.0)).to_radians();
+                let pitch = (LEAN_PITCH * smooth.x.clamp(-3.0, 3.0)).to_radians();
                 transform.rotation = Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch);
             }
         }
@@ -217,7 +218,8 @@ fn rumble(
     *next = now + 0.05;
     let (spec, state) = *car;
     let slide = state.wheels.iter().map(|w| w.sliding(spec)).fold(0.0, f32::max);
-    let weak = (slide * 0.6 + knocks.kerb * 0.5 + (state.speed.abs() / 80.0).min(1.0) * 0.05).min(1.0);
+    let braking = (-state.accel.x / 2.5).clamp(0.0, 1.0) * state.brake;
+    let weak = (slide * 0.6 + braking * 0.35 + knocks.kerb * 0.5 + (state.speed.abs() / 80.0).min(1.0) * 0.05).min(1.0);
     let strong = knocks.level.min(1.0);
     if weak < 0.02 && strong < 0.02 {
         return;

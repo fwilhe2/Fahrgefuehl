@@ -45,6 +45,8 @@ pub struct ViewSettings {
     pub vertical_follow: f32,
     /// How much knocks and speed shake the camera (0 = not at all).
     pub shake: f32,
+    /// How much braking and cornering move the camera (0 = not at all).
+    pub push: f32,
     /// Motion blur: the share of a frame the shutter is open (0 = off).
     pub motion_blur: f32,
 }
@@ -62,6 +64,7 @@ impl Default for ViewSettings {
             drift_look: 0.4,
             vertical_follow: 12.0,
             shake: 1.0,
+            push: 1.0,
             motion_blur: 0.5,
         }
     }
@@ -81,6 +84,8 @@ pub struct Chase {
     /// The height it follows, and how fast that moves.
     y: f32,
     vy: f32,
+    /// The car's acceleration as the camera feels it, g: forward, right.
+    push: Vec2,
     ready: bool,
 }
 
@@ -160,11 +165,17 @@ pub fn chase(
     // Distance grows with speed, a little behind it, so acceleration pulls away from the camera.
     chase.speed += (state.speed.abs() - chase.speed) * (1.0 - (-2.0 * dt).exp());
 
+    // Braking brings the car toward the camera and tightens the view; a
+    // turn tilts it.
+    let felt = state.accel.clamp(Vec2::new(-3.0, -3.0), Vec2::new(1.0, 3.0));
+    chase.push = chase.push.lerp(felt, 1.0 - (-7.0 * dt).exp());
+    let push = chase.push * settings.push;
+
     let dir = Vec3::new(-chase.yaw.sin(), 0.0, -chase.yaw.cos());
     let fast = (chase.speed / 75.0).clamp(0.0, 1.0);
     // Boost widens the view for as long as it burns.
     *kick += (state.boosting as i32 as f32 - *kick) * (1.0 - (-5.0 * dt).exp());
-    let mut fov = settings.fov_slow + (settings.fov_fast - settings.fov_slow) * fast * fast.sqrt() + 9.0 * *kick;
+    let mut fov = settings.fov_slow + (settings.fov_fast - settings.fov_slow) * fast * fast.sqrt() + 9.0 * *kick + 1.8 * push.x.min(0.0);
     let car_pos = car_tf.translation;
 
     // Height: a critically damped spring toward the car's, fed its vertical
@@ -184,11 +195,12 @@ pub fn chase(
     match settings.camera {
         CameraMode::Chase | CameraMode::Far => {
             let far = if settings.camera == CameraMode::Far { 1.6 } else { 1.0 };
-            let distance = (settings.distance + chase.speed * 0.012) * far;
+            let distance = (settings.distance + chase.speed * 0.012 + 0.3 * push.x) * far;
             let follow = Vec3::new(car_pos.x, chase.y, car_pos.z);
             let eye = follow - dir * distance + Vec3::Y * settings.height * far;
             cam_tf.translation = eye;
             cam_tf.look_at(follow + Vec3::Y * 0.8 + dir * 2.5, Vec3::Y);
+            cam_tf.rotate_local_z(-(0.9 * push.y).to_radians());
         }
         CameraMode::Hood => {
             cam_tf.translation = car_tf.transform_point(Vec3::new(0.0, 0.75, -0.6));

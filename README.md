@@ -5,7 +5,7 @@ Bevy 0.20, avian3d for rigid bodies and collisions, our own ray-cast car
 model on top. Keyboard and gamepad.
 
 ```sh
-cargo run --release               # play; loads presets/sports.ron
+cargo run                         # play; loads presets/sports.ron (optimised as it is, no --release needed)
 cargo run -- presets/other.ron    # drive another preset
 cargo run -- bench                # scripted manoeuvres, no window: the numbers to tune against
 RACING_TRACE=drift cargo run -- bench   # …and print one manoeuvre (drift, flick, liftoff) every 0.1 s

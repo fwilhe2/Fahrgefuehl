@@ -127,6 +127,15 @@ impl Circuit {
         best(&mut (0..self.samples.len()))
     }
 
+    /// Whether there is a kerb under a point near sample `i`: at the edges
+    /// in and just after the bends.
+    pub fn on_kerb(&self, i: usize, pos: Vec3) -> bool {
+        let sample = &self.samples[i];
+        let u = (pos - sample.pos).dot(sample.right).abs();
+        let bend = (0..15).any(|d| self.samples[self.wrap(i as isize - d)].curvature.abs() > 1.0 / 100.0);
+        bend && u > WIDTH / 2.0 - 1.25 && u < WIDTH / 2.0
+    }
+
     /// Where a car starts: on the grid, facing the line.
     pub fn grid(&self) -> Transform {
         let sample = self.samples[self.wrap(self.lines[0] as isize - (GRID / STEP) as isize)];

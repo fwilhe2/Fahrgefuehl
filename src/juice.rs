@@ -17,6 +17,7 @@ use bevy::{
 use crate::{
     bodywork::BodyLook,
     car::{CarSpec, CarState},
+    circuit::{Circuit, LapTimer},
     controls::{Controls, Player},
     view::Shake,
 };
@@ -40,11 +41,27 @@ struct Knocks {
     seen: (u32, u32),
     /// 0 to 1, fading.
     level: f32,
+    /// Riding a kerb, 0 to 1.
+    kerb: f32,
 }
 
-fn knocks(time: Res<Time>, car: Single<&CarState, With<Player>>, mut knocks: ResMut<Knocks>, mut shake: ResMut<Shake>) {
+fn knocks(
+    time: Res<Time>,
+    car: Single<(&CarState, &GlobalTransform, &LapTimer), With<Player>>,
+    circuit: Option<Res<Circuit>>,
+    mut knocks: ResMut<Knocks>,
+    mut shake: ResMut<Shake>,
+) {
     let dt = time.delta_secs();
-    let state = *car;
+    let (state, transform, timer) = *car;
+    // Wheels on a kerb: a buzz to feel.
+    knocks.kerb = match (circuit, timer.at) {
+        (Some(circuit), Some(at)) => {
+            let on = state.wheels.iter().any(|w| w.grounded && circuit.on_kerb(at, transform.transform_point(w.contact)));
+            on as i32 as f32 * (state.speed.abs() / 20.0).min(1.0)
+        }
+        _ => 0.0,
+    };
     let mut hit = 0.0f32;
     if state.thumps != knocks.seen.0 {
         hit = hit.max((state.thump / 8.0).min(0.7));
@@ -57,7 +74,7 @@ fn knocks(time: Res<Time>, car: Single<&CarState, With<Player>>, mut knocks: Res
     shake.trauma = (shake.trauma - 1.4 * dt).max(0.0).max(hit).min(1.0);
     // Speed, boost and rough ground buzz.
     let rough = state.wheels.iter().any(|w| w.soft) as i32 as f32 * (state.speed.abs() / 25.0).min(1.0) * 1.4;
-    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0) + rough + state.boosting as i32 as f32 * 0.8;
+    shake.buzz = ((state.speed.abs() - 45.0) / 35.0).clamp(0.0, 1.0) + rough + 1.1 * knocks.kerb + state.boosting as i32 as f32 * 0.8;
 }
 
 /// The body leans and pitches with the g-forces, on top of what the
@@ -200,7 +217,7 @@ fn rumble(
     *next = now + 0.05;
     let (spec, state) = *car;
     let slide = state.wheels.iter().map(|w| w.sliding(spec)).fold(0.0, f32::max);
-    let weak = (slide * 0.6 + (state.speed.abs() / 80.0).min(1.0) * 0.05).min(1.0);
+    let weak = (slide * 0.6 + knocks.kerb * 0.5 + (state.speed.abs() / 80.0).min(1.0) * 0.05).min(1.0);
     let strong = knocks.level.min(1.0);
     if weak < 0.02 && strong < 0.02 {
         return;

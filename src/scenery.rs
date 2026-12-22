@@ -66,6 +66,33 @@ fn lush(p: Vec2) -> f32 {
     0.65 * noise(p.x / 90.0, p.y / 90.0, 0, 3) + 0.35 * noise(p.x / 31.0, p.y / 31.0, 0, 4)
 }
 
+/// Farmland away from the circuit: each field its own colour, edges where
+/// a wobbly grid's cells meet. How much of that colour there is, too.
+fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
+    const SIDE: f32 = 190.0;
+    let q = Vec2::from_angle(0.35).rotate(p) / SIDE;
+    let home = q.floor();
+    let mut near = (f32::MAX, IVec2::ZERO);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let cell = home + Vec2::new(dx as f32, dy as f32);
+            let (x, y) = (cell.x as i32, cell.y as i32);
+            let middle = cell + 0.5 + 0.55 * (Vec2::new(hash(x, y, 31), hash(x, y, 32)) - 0.5);
+            // Fields are longer than wide, one way or the other.
+            let d = (q - middle).abs();
+            let far = if hash(x, y, 33) > 0.5 { d.x.max(d.y * 0.8) } else { d.y.max(d.x * 0.8) };
+            if far < near.0 {
+                near = (far, IVec2::new(x, y));
+            }
+        }
+    }
+    let r = hash(near.1.x, near.1.y, 34);
+    let colors = [srgb(0.76, 0.66, 0.34), srgb(0.50, 0.40, 0.28), srgb(0.42, 0.52, 0.20), srgb(0.60, 0.58, 0.26), srgb(0.34, 0.44, 0.22)];
+    let color = colors[(r * 4.99) as usize] * (0.9 + 0.2 * hash(near.1.x, near.1.y, 35));
+    // Up on the hills it is meadow again.
+    (color, 0.85 * smoothstep(40.0, 130.0, from_flat) * (1.0 - smoothstep(1000.0, 1900.0, from_flat)))
+}
+
 /// Where the woods are, 0 to 1.
 fn wood(p: Vec2) -> f32 {
     fbm(p.x / 230.0 + 4.0, p.y / 230.0, 0, 3, 91)
@@ -111,7 +138,8 @@ fn land(
                     let normal = Vec3::new(height(i - 1, j) - height(i + 1, j), 2.0 * CELL, height(i, j - 1) - height(i, j + 1)).normalize();
                     // Under the woods, and on the far slopes, darker.
                     let shade = smoothstep(0.5, 0.62, wood(p)) * 0.75;
-                    let color = dry.lerp(green, smoothstep(0.25, 0.65, lush(p))).lerp(dark, shade);
+                    let (crop, much) = field(p, beyond(&flats.0[0], p).min(beyond(&flats.0[1], p)));
+                    let color = dry.lerp(green, smoothstep(0.25, 0.65, lush(p))).lerp(crop, much).lerp(dark, shade);
                     shape.vertex(Vec3::new(p.x, height(i, j), p.y), normal, color, p);
                 }
             }
@@ -347,6 +375,7 @@ fn trees(
     };
     // Two passes: near the circuit closely, the hills around more loosely.
     let [_, (low, high)] = flats.0;
+    let low_high = (low, high);
     let mut seed = 1000;
     for (spacing, low, high, inner) in [(11.0, low - 170.0, high + 170.0, None), (30.0, low - 1500.0, high + 900.0, Some((low - 170.0, high + 170.0)))] {
         let count = ((high - low) / spacing).as_ivec2();
@@ -371,6 +400,47 @@ fn trees(
             }
         }
     }
+    // Bushes in loose rows behind the walls, straw bales in the fields.
+    let bush = |copse: &mut Copse, p: Vec2, seed: u32| {
+        let r = |k: i32| hash(k, 12, seed);
+        let size = 0.8 + 0.9 * r(0);
+        let at = Vec3::new(p.x, flats.height(p) + 0.55 * size, p.y);
+        let color = srgb(0.30, 0.40, 0.15).lerp(srgb(0.45, 0.47, 0.18), r(1));
+        let half = Vec3::new(size * 1.1, size * 0.9, size * 1.1);
+        leaves(&mut copse.solid, &balls[0], at, half * 0.85, at, color * 0.6, seed);
+        sprays(&mut copse.cards, at, half, at, color, 12, seed);
+    };
+    let n = circuit.samples.len();
+    for i in (0..n).step_by(2) {
+        for side in [-1.0f32, 1.0] {
+            let seed = 90_000 + 2 * i as u32 + (side > 0.0) as u32;
+            let s = &circuit.samples[i];
+            // Clumps: where slow noise along the road says so.
+            if noise(i as f32 * 0.045, side * 7.0, 0, 44) < 0.56 || hash(0, 13, seed) > 0.75 {
+                continue;
+            }
+            let p = (s.pos + s.right * side * (WIDTH / 2.0 + 2.6 + 4.5 * hash(1, 13, seed))).xz();
+            let clear = taken.iter().all(|(q, r)| q.distance(p) > *r) && road.iter().all(|q| q.distance(p) > WIDTH / 2.0 + 2.2);
+            if clear {
+                bush(chunks.entry(((p.x / 160.0).floor() as i32, (p.y / 160.0).floor() as i32)).or_default(), p, seed);
+            }
+        }
+    }
+    for k in 0..260 {
+        let r = |n: i32| hash(n, 14, 70_000 + k);
+        let p = low_high.0 - 420.0 + Vec2::new(r(0), r(1)) * (low_high.1 - low_high.0 + 840.0);
+        let straw = srgb(0.80, 0.68, 0.36);
+        // Only where the field is stubble, clear of road and paving.
+        let (crop, much) = field(p, beyond(&flats.0[0], p).min(beyond(&flats.0[1], p)));
+        let stubble = much > 0.3 && crop.x > 1.7 * crop.y - 0.05 && crop.x > 0.35;
+        if stubble && road.iter().all(|q| q.distance(p) > 25.0) && beyond(&APRON, p) > 20.0 && wood(p) < 0.5 {
+            let at = Transform::from_xyz(p.x, flats.height(p) + 0.75, p.y).with_rotation(Quat::from_rotation_y(r(2) * TAU) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+            let copse = chunks.entry(((p.x / 160.0).floor() as i32, (p.y / 160.0).floor() as i32)).or_default();
+            copse.solid.round(at, 0.8, 0.8, 1.3, 14, straw * (0.8 + 0.3 * r(3)));
+            copse.trunks.push((at.translation, at.rotation, Collider::cylinder(0.8, 1.3)));
+        }
+    }
+
     let material = materials.add(StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.25, ..default() });
     let foliage = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(spray_texture())),
@@ -381,12 +451,13 @@ fn trees(
         ..default()
     });
     for copse in chunks.into_values() {
+        let trunks = if copse.trunks.is_empty() { vec![(Vec3::NEG_Y * 60.0, Quat::IDENTITY, Collider::sphere(0.1))] } else { copse.trunks };
         commands.spawn((
             Name::new("Trees"),
             Mesh3d(meshes.add(copse.solid.mesh())),
             MeshMaterial3d(material.clone()),
             RigidBody::Static,
-            Collider::compound(copse.trunks),
+            Collider::compound(trunks),
             CollisionLayers::new(Layer::Static, LayerMask::ALL),
         ));
         if !copse.cards.is_empty() {

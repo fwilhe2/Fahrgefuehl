@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, race::{Race, Skill}, shaders::Patched, sky::Mood, sound::Muted};
+use crate::{game::Game, race::{Race, Skill}, shaders::Patched, sky::Mood, sound::Muted, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -44,11 +44,13 @@ struct Saved {
     skill: usize,
     laps: u32,
     mood: Mood,
+    /// The circuit, by its key.
+    track: String,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default() }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into() }
     }
 }
 
@@ -79,6 +81,8 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     graphics.fullscreen = saved.fullscreen && !scripted();
     muted.0 = saved.muted;
     game.paint = saved.paint;
+    let track = std::env::var("RACING_LEVEL").ok().unwrap_or(saved.track);
+    game.track = TRACKS.iter().position(|t| t.key == track).unwrap_or(0);
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
@@ -94,7 +98,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
 fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, mut last: Local<Option<Saved>>) {
@@ -106,6 +110,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         skill: Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1),
         laps: race.laps,
         mood: *mood,
+        track: TRACKS[game.track].key.into(),
     };
     if last.is_none() {
         *last = Some(now);

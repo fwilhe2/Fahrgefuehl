@@ -10,14 +10,15 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use avian3d::prelude::*;
 use bevy::{math::Affine2, prelude::*};
 
-use crate::{car::Layer, scenery::APRON, textures};
+use crate::{car::Layer, scenery::{APRON, Flats}, textures};
 
 /// Half the side of the ground slab, m.
 pub const GROUND_HALF: f32 = 2000.0;
 
 #[derive(Component, Clone, Copy)]
 pub enum Piece {
-    Ground,
+    /// Whether some of it is paved.
+    Ground { paved: bool },
     /// Full size.
     Box { size: Vec3, color: Color },
     /// Lying across the road (axis along x): a bump.
@@ -27,10 +28,10 @@ pub enum Piece {
     Paint { size: Vec2 },
 }
 
-pub fn spawn_ground(commands: &mut Commands) {
+pub fn spawn_ground(commands: &mut Commands, paved: bool) {
     commands.spawn((
         Name::new("Ground"),
-        Piece::Ground,
+        Piece::Ground { paved },
         RigidBody::Static,
         Collider::cuboid(2.0 * GROUND_HALF, 1.0, 2.0 * GROUND_HALF),
         CollisionLayers::new(Layer::Static, LayerMask::ALL),
@@ -158,6 +159,7 @@ impl Plugin for TrackVisuals {
 fn dress(
     mut commands: Commands,
     pieces: Query<(Entity, &Piece), Added<Piece>>,
+    flats: Option<Res<Flats>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -166,10 +168,15 @@ fn dress(
 ) {
     for (entity, piece) in &pieces {
         let (mesh, material) = match *piece {
-            Piece::Ground => {
+            Piece::Ground { paved: false } => {
+                commands.entity(entity).insert(Visibility::default());
+                continue;
+            }
+            Piece::Ground { .. } => {
                 // Only the proving ground is paved; the land around it is
                 // `scenery`'s, with a hole left for this.
-                let (size, middle) = (APRON.1 - APRON.0, (APRON.0 + APRON.1) / 2.0);
+                let pad = flats.as_ref().and_then(|f| f.paved).unwrap_or(APRON);
+                let (size, middle) = (pad.1 - pad.0, (pad.0 + pad.1) / 2.0);
                 let material = materials.add(StandardMaterial {
                     base_color_texture: Some(images.add(grid_texture())),
                     perceptual_roughness: 0.9,

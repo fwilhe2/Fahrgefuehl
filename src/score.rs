@@ -11,6 +11,7 @@ use crate::{
     circuit::LapTimer,
     controls::{Bot, Player},
     game::{Banner, Game, Mode},
+    tracks::TRACKS,
 };
 
 /// The drift going on, and what drifts have brought so far.
@@ -36,7 +37,13 @@ impl Drifts {
 const LINK: f32 = 0.9;
 
 const GHOST_HZ: f32 = 30.0;
-const GHOST_FILE: &str = "saves/time-trial.ron";
+/// Where a circuit's best lap is kept.
+fn file(track: usize) -> String {
+    match track {
+        0 => "saves/time-trial.ron".into(),
+        k => format!("saves/time-trial-{}.ron", TRACKS[k].key),
+    }
+}
 
 /// Where a lap's car was, every 1/30 s.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -50,6 +57,8 @@ struct Lap {
 pub struct Ghosts {
     /// Seconds behind the best lap at this place on the road.
     pub gap: Option<f32>,
+    /// The circuit the best lap is of, once looked up.
+    track: Option<usize>,
     best: Option<Lap>,
     current: Lap,
     laps: u32,
@@ -65,9 +74,8 @@ pub struct ScorePlugin;
 
 impl Plugin for ScorePlugin {
     fn build(&self, app: &mut App) {
-        let best = std::fs::read_to_string(GHOST_FILE).ok().and_then(|text| ron::from_str(&text).ok());
         app.init_resource::<Drifts>()
-            .insert_resource(Ghosts { best, ..default() })
+            .init_resource::<Ghosts>()
             .add_systems(FixedUpdate, drifts.after(crate::car::drive))
             .add_systems(Update, ghost);
     }
@@ -123,6 +131,10 @@ fn ghost(
         }
         return;
     }
+    if ghosts.track != Some(game.track) {
+        let best = std::fs::read_to_string(file(game.track)).ok().and_then(|text| ron::from_str(&text).ok());
+        *ghosts = Ghosts { best, track: Some(game.track), ..default() };
+    }
     // A scripted run may race its own ghost, but never your record.
     let scripted = std::env::var_os("RACING_DRIVE").is_some();
     ghosts.helped |= bot.0 && !scripted;
@@ -139,7 +151,7 @@ fn ghost(
             if whole && !helped && ghosts.best.as_ref().is_none_or(|b| time < b.time) {
                 banner.say(format!("BEST LAP {}", crate::circuit::clock(time)), Color::srgb(0.45, 1.0, 0.55), 3.0);
                 if !scripted
-                    && let Err(e) = save(&lap)
+                    && let Err(e) = save(&lap, game.track)
                 {
                     warn!("could not save the best lap: {e}");
                 }
@@ -198,14 +210,15 @@ fn ghost(
     visible.set_if_neq(if close { Visibility::Hidden } else { Visibility::Inherited });
 }
 
-fn save(lap: &Lap) -> std::io::Result<()> {
-    let path = Path::new(GHOST_FILE);
+fn save(lap: &Lap, track: usize) -> std::io::Result<()> {
+    let path = file(track);
+    let path = Path::new(&path);
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(path, ron::to_string(lap).map_err(std::io::Error::other)?)
 }
 
-/// The best lap on record.
-pub fn record() -> Option<f32> {
-    let text = std::fs::read_to_string(GHOST_FILE).ok()?;
+/// The best lap on record on a circuit.
+pub fn record(track: usize) -> Option<f32> {
+    let text = std::fs::read_to_string(file(track)).ok()?;
     ron::from_str::<Lap>(&text).ok().map(|lap| lap.time)
 }

@@ -86,7 +86,20 @@ fn tour(
     camera: Single<&mut Transform, (With<Camera3d>, Without<Player>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let Some(stop) = STOPS.get(tour.stop) else {
+    // Elsewhere than on the first circuit: ten places round the lap, and
+    // two from above.
+    let away: Vec<Stop> = (0..12)
+        .map(|k| {
+            let at = Place::Lap(circuit.length * k as f32 / 10.0 - 25.0);
+            let name = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a-above", "b-above"][k];
+            match k {
+                10 | 11 => Stop { name, at: Place::Lap(circuit.length * (k - 10) as f32 * 0.5), eye: Vec3::new(-150.0, 160.0, 260.0), look: Vec3::new(120.0, 0.0, -120.0) },
+                _ => Stop { name, at, eye: CHASE.0, look: CHASE.1 },
+            }
+        })
+        .collect();
+    let stops = if circuit.track.key == crate::tracks::TRACKS[0].key { STOPS } else { &away[..] };
+    let Some(stop) = stops.get(tour.stop) else {
         exit.write(AppExit::Success);
         return;
     };

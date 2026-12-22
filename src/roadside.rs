@@ -6,20 +6,22 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
-    circuit::{Circuit, STEP, Sample, WALL_HEIGHT, WALL_THICK, WIDTH},
-    landmarks::{BRIDGES, VILLAGE},
+    circuit::{Circuit, DECK, STEP, Sample, WALL_HEIGHT, WALL_THICK, WIDTH},
+    landmarks::VILLAGE,
+    level::Build,
     letters,
     race::{COUNTDOWN, Phase, Race},
     sky::Mood,
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
+    tracks::{Bed, TRACKS},
 };
 
 pub struct RoadsideVisuals;
 
 impl Plugin for RoadsideVisuals {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (road, walls, beside)).add_systems(Update, (float, wet, start_lights));
+        app.add_systems(Build, (road, walls, beside, deck).run_if(resource_exists::<Circuit>)).add_systems(Update, (float, wet, start_lights));
     }
 }
 
@@ -70,37 +72,30 @@ fn wet(mood: Res<Mood>, roads: Query<(&Shines, &MeshMaterial3d<StandardMaterial>
 
 /// Samples per mesh along the loop, so what's behind the camera is skipped.
 const CHUNK: usize = 90;
-/// Grandstands: metres past the line of their middle, side (right 1),
-/// length.
-const STANDS: &[(f32, f32, f32)] = &[(35.0, 1.0, 58.0), (100.0, 1.0, 58.0), (165.0, 1.0, 58.0), (1226.0, -1.0, 44.0), (-190.0, -1.0, 58.0)];
 /// The pit building's middle, on the left, and its length.
 const PITS: (f32, f32) = (30.0, 110.0);
-/// Billboards: metres past the line, side, and what they say.
-const BILLBOARDS: &[(f32, f32, &str)] = &[
-    (330.0, -1.0, "FAHRGEFÜHL"),
-    (420.0, 1.0, "GRIP"),
-    (640.0, -1.0, "SCHWUNG"),
-    (790.0, 1.0, "KURVENLAGE"),
-    (980.0, 1.0, "VOLLGAS"),
-    (1080.0, -1.0, "SPÄTBREMSER"),
-    (1420.0, -1.0, "DRIFTWINKEL"),
-    (1600.0, 1.0, "FAHRGEFÜHL"),
-    (1760.0, -1.0, "QUERLAGE"),
-    (1950.0, 1.0, "VOLLGAS"),
-    (2120.0, -1.0, "SCHWUNG"),
-];
-
 /// Where a point beside the road is: `metres` past the line, `u` right of
 /// the middle, `y` up; x right, −z along the road.
 fn beside_road(circuit: &Circuit, metres: f32, u: f32, y: f32) -> Transform {
     let pose = circuit.along(metres);
     let mut at = pose.translation + pose.rotation * Vec3::X * u;
-    at.y = y;
+    // As high as the road where it climbs.
+    at.y = y + base(circuit, metres);
     Transform::from_translation(at).with_rotation(pose.rotation)
+}
+
+/// How high things beside the road stand: on level ground, or with a road
+/// that climbs.
+fn base(circuit: &Circuit, metres: f32) -> f32 {
+    let sample = circuit.at_line(metres);
+    // The low edge of a banked road.
+    let low = sample.pos.y - 0.5 * WIDTH * sample.lean.tan().abs() - 0.05;
+    if circuit.track.bed == Bed::Flat || low < 0.3 { 0.0 } else { low }
 }
 
 /// Circles nothing should grow in: middle and radius.
 pub fn taken(circuit: &Circuit) -> Vec<(Vec2, f32)> {
+    let track = circuit.track;
     let mut circles = Vec::new();
     let mut row = |middle: f32, u: f32, length: f32, radius: f32| {
         let n = (length / 12.0).ceil() as i32;
@@ -109,16 +104,19 @@ pub fn taken(circuit: &Circuit) -> Vec<(Vec2, f32)> {
             circles.push((at.translation.xz(), radius));
         }
     };
-    for &(at, side, length) in STANDS {
+    for &(at, side, length) in track.stands {
         row(at, side * 17.0, length + 10.0, 15.0);
     }
     row(PITS.0, -24.0, PITS.1 + 20.0, 20.0);
-    for &(at, side, _) in BILLBOARDS {
+    for &(at, side, _) in track.boards {
         row(at - 12.0, side * 12.0, 30.0, 9.0);
     }
-    for &(at, _) in BRIDGES {
+    for &(at, _) in track.bridges {
         row(at, -16.0, 1.0, 11.0);
         row(at, 16.0, 1.0, 11.0);
+    }
+    if track.key != TRACKS[0].key {
+        return circles;
     }
     circles.push(VILLAGE);
     // And a view of it from the end of the start straight.
@@ -133,7 +131,7 @@ impl Shape {
     /// A ribbon: rows of points, each row across, the rows following each
     /// other along; seen from above when the rows run left to right.
     /// Shaded smooth along and across.
-    fn ribbon(&mut self, rows: &[Vec<(Vec3, Vec3, Vec2)>], tangents: bool) {
+    pub fn ribbon(&mut self, rows: &[Vec<(Vec3, Vec3, Vec2)>], tangents: bool) {
         let first = self.positions.len() as u32;
         let (n, w) = (rows.len(), rows[0].len());
         for (r, row) in rows.iter().enumerate() {
@@ -271,7 +269,7 @@ fn road(
     // The start: chequers, the grid's boxes, the name; and sector lines.
     let mut shape = Shape::default();
     let flat = |metres: f32, u: f32| {
-        let mut at = beside_road(&circuit, metres, u, samples[line].pos.y + 0.014);
+        let mut at = beside_road(&circuit, metres, u, samples[line].pos.y + 0.014 - base(&circuit, metres));
         // Lying on the road, read by someone driving over it.
         at.rotation *= Quat::from_rotation_x(-FRAC_PI_2);
         at
@@ -321,7 +319,7 @@ fn grain(x: usize, y: usize, size: usize) -> f32 {
 }
 
 /// Five metres of asphalt.
-fn asphalt_texture() -> Image {
+pub fn asphalt_texture() -> Image {
     const SIZE: usize = 1024;
     textures::tiling(SIZE, true, |x, y| {
         let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
@@ -336,7 +334,7 @@ fn asphalt_texture() -> Image {
     })
 }
 
-fn paint_texture() -> Image {
+pub fn paint_texture() -> Image {
     textures::tiling(256, true, |x, y| {
         let (u, v) = (x as f32 / 256.0, y as f32 / 256.0);
         let worn = ((fbm(u * 14.0, v * 14.0, 14, 4, 71) - 0.56) * 6.0).clamp(0.0, 1.0);
@@ -415,7 +413,7 @@ fn walls(
                 let p = |s: &Sample, out: f32, y: f32| {
                     let edge = s.across(side * WIDTH / 2.0, 0.0);
                     // From the road's edge up; behind, down to the ground.
-                    (s.pos + s.right * side * (WIDTH / 2.0 + out)).with_y(if y < 0.0 { 0.0 } else { edge.y + y })
+                    (s.pos + s.right * side * (WIDTH / 2.0 + out)).with_y(if y < 0.0 { circuit.foot(edge.y) } else { edge.y + y })
                 };
                 let banded = tight.abs() > 1.0 / 90.0;
                 let stripe = if banded { if k / 2 % 2 == 0 { red } else { white } } else { blue };
@@ -466,6 +464,46 @@ fn walls(
     }
 }
 
+/// Under a road on pillars: its underside, and the pillars, except where
+/// one would stand on the road below.
+fn deck(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    if circuit.track.bed != Bed::Pillars {
+        return;
+    }
+    let samples = &circuit.samples;
+    let n = samples.len();
+    let material = materials.add(StandardMaterial { perceptual_roughness: 0.85, reflectance: 0.3, ..default() });
+    let concrete = srgb(0.62, 0.61, 0.58);
+    for from in (0..n).step_by(CHUNK) {
+        let mut shape = Shape::default();
+        for k in from..(from + CHUNK).min(n) {
+            let (s, t) = (&samples[k], &samples[(k + 1) % n]);
+            let under = |s: &Sample, side: f32| {
+                let edge = s.across(side * WIDTH / 2.0, 0.0);
+                (s.pos + s.right * side * (WIDTH / 2.0 + WALL_THICK)).with_y(circuit.foot(edge.y))
+            };
+            if under(s, 1.0).y.max(under(s, -1.0).y) > 0.0 {
+                shape.quad([under(s, -1.0), under(t, -1.0), under(t, 1.0), under(s, 1.0)], concrete * 0.8);
+            }
+            let low = s.pos.y - 0.5 * WIDTH * s.lean.tan().abs() - DECK;
+            if k % 14 == 0 && low > 1.0 {
+                let clear = samples.iter().all(|o| o.pos.y > s.pos.y - 4.0 || o.pos.xz().distance(s.pos.xz()) > WIDTH / 2.0 + 3.0);
+                if clear {
+                    let turn = Transform::default().looking_to(s.forward, Vec3::Y).rotation;
+                    let top = s.pos.y - DECK;
+                    let foot = Transform::from_translation(s.pos.with_y(-0.5)).with_rotation(turn);
+                    shape.round(foot, 1.25, 1.0, top + 0.3, 14, concrete);
+                    let lean = Quat::from_axis_angle(s.forward, s.lean);
+                    shape.cuboid(Transform::from_translation(s.pos.with_y(top - 0.2)).with_rotation(lean * turn), Vec3::new(WIDTH * 0.8, 0.9, 1.6), concrete * 0.9);
+                }
+            }
+        }
+        if !shape.is_empty() {
+            commands.spawn((Name::new("Deck"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(material.clone())));
+        }
+    }
+}
+
 /// Drifts slowly about where it was put.
 #[derive(Component)]
 struct Floats(Vec3, f32);
@@ -510,7 +548,7 @@ fn balloon(colors: [Vec3; 2]) -> Shape {
 }
 
 /// A stand full of people, in a frame whose x runs away from the road.
-fn stand(shape: &mut Shape, at: Transform, length: f32, seed: u32) {
+pub fn stand(shape: &mut Shape, at: Transform, length: f32, seed: u32) {
     const ROWS: i32 = 10;
     let (concrete, dark, roof) = (srgb(0.62, 0.62, 0.60), srgb(0.16, 0.18, 0.22), srgb(0.88, 0.89, 0.90));
     let put = |x: f32, y: f32, z: f32| at * Transform::from_xyz(x, y, z);
@@ -650,7 +688,7 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
         at
     };
 
-    for (k, &(metres, side, length)) in STANDS.iter().enumerate() {
+    for (k, &(metres, side, length)) in circuit.track.stands.iter().enumerate() {
         let mut shape = Shape::default();
         stand(&mut shape, outward(metres, side, WIDTH / 2.0 + 4.5), length, 300 + 10 * k as u32);
         spawn(&mut commands, "Stand", shape, &painted);
@@ -698,7 +736,7 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
     }
 
     // Billboards, turned a little toward the oncoming cars.
-    for (k, &(metres, side, text)) in BILLBOARDS.iter().enumerate() {
+    for (k, &(metres, side, text)) in circuit.track.boards.iter().enumerate() {
         let mut at = beside_road(&circuit, metres, side * (WIDTH / 2.0 + 6.5), 0.0);
         at.rotation *= Quat::from_rotation_y(-side * 0.45);
         let wide = (letters::width(text, 1.5) + 1.6).max(8.0);
@@ -707,7 +745,9 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
         gantry.cuboid(at * Transform::from_xyz(0.0, 2.45, 0.05), Vec3::new(wide, 0.16, 0.3), front);
         gantry.text(at * Transform::from_xyz(0.0, 3.8, 0.135), text, 1.5, front);
         for x in [-0.36, 0.36] {
-            gantry.cuboid(at * Transform::from_xyz(x * wide, 1.8, -0.25), Vec3::new(0.2, 3.6, 0.2), steel);
+            // Long legs where the ground falls away.
+            let deep = if circuit.track.bed == Bed::Land { 9.0 } else { base(&circuit, metres) };
+            gantry.cuboid(at * Transform::from_xyz(x * wide, 1.8 - deep / 2.0, -0.25), Vec3::new(0.2, 3.6 + deep, 0.2), steel);
         }
     }
 
@@ -728,7 +768,7 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
         }
         if k.abs() > 1.0 / 90.0 && i % 6 == 0 {
             let side = k.signum();
-            let mut at = beside_road(&circuit, from_line(i), side * (WIDTH / 2.0 + 0.36), samples[i].across(side * WIDTH / 2.0, 0.0).y + WALL_HEIGHT);
+            let mut at = beside_road(&circuit, from_line(i), side * (WIDTH / 2.0 + 0.36), samples[i].across(side * WIDTH / 2.0, 0.0).y + WALL_HEIGHT - base(&circuit, from_line(i)));
             at.rotation *= Quat::from_rotation_y(-side * 0.7);
             gantry.cuboid(at * Transform::from_xyz(0.0, 0.62, 0.0), Vec3::new(1.5, 1.0, 0.07), red);
             // Two chevrons pointing the way the road goes.
@@ -743,10 +783,12 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
     spawn(&mut commands, "Signs", gantry, &painted);
     spawn(&mut commands, "Lamps", lamps, &glow);
 
+    let (low, high) = circuit.bounds();
+    let middle = ((low + high) / 2.0).extend(0.0).xzy();
     for (k, (home, colors)) in [
-        (Vec3::new(560.0, 150.0, -760.0), [red, white]),
-        (Vec3::new(980.0, 210.0, -420.0), [blue, yellow]),
-        (Vec3::new(120.0, 185.0, -520.0), [yellow, srgb(0.80, 0.35, 0.10)]),
+        (middle + Vec3::new(-260.0, 150.0, -270.0), [red, white]),
+        (middle + Vec3::new(160.0, 210.0, 70.0), [blue, yellow]),
+        (middle + Vec3::new(-700.0, 185.0, -30.0), [yellow, srgb(0.80, 0.35, 0.10)]),
     ]
     .into_iter()
     .enumerate()

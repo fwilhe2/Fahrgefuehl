@@ -376,7 +376,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, crate::SimPlugin))
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / crate::car::PHYSICS_HZ)));
-        crate::track::spawn_ground(&mut app.world_mut().commands());
+        crate::track::spawn_ground(&mut app.world_mut().commands(), true);
         let circuit = Circuit::build();
         crate::circuit::spawn_circuit(&mut app.world_mut().commands(), &circuit);
         let grid = circuit.grid();

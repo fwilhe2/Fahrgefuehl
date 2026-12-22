@@ -11,6 +11,7 @@ use crate::{
     controls::{Bot, Player},
     game::{Banner, Game, Mode},
     letters,
+    level::Level,
     race::{Phase, Race, Racer},
     replay::Tape,
     score::{Drifts, Ghost, Ghosts},
@@ -26,13 +27,13 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, (visible, dial, boost, standings, times, middle, map));
+        app.add_systems(Startup, setup).init_resource::<Notes>().add_systems(Update, (visible, dial, boost, standings, times, middle, chart.run_if(resource_exists::<Level>), map.run_if(resource_exists::<Chart>)));
     }
 }
 
 /// Everything here, hidden in the menu.
 #[derive(Component)]
-struct Hud;
+pub struct Hud;
 
 /// One of the rev counter's marks, 0 to 1 round the dial.
 #[derive(Component)]
@@ -79,6 +80,41 @@ struct CountImage;
 struct MapPanel;
 
 #[derive(Component)]
+struct MapImage;
+
+/// What the map shows, x and z from and to; without it there is none.
+#[derive(Resource)]
+pub struct Chart(pub Vec2, pub Vec2);
+
+/// Lines for the panel top right, where no laps are timed.
+#[derive(Resource, Default)]
+pub struct Notes(pub Vec<String>);
+
+/// Draws the map of the place gone to.
+fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>>, mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut panel: Single<&mut Node, With<MapPanel>>) {
+    if !level.is_changed() {
+        return;
+    }
+    let (chart, image) = match (&circuit, *level) {
+        (Some(circuit), _) => {
+            let (low, high) = circuit.bounds();
+            let chart = Chart(low, high);
+            let image = map_image(circuit, &chart);
+            (Some(chart), Some(image))
+        }
+        _ => (None, None),
+    };
+    panel.display = if chart.is_some() { Display::Flex } else { Display::None };
+    match (chart, image) {
+        (Some(chart), Some(image)) => {
+            map.image = images.add(image);
+            commands.insert_resource(chart);
+        }
+        _ => commands.remove_resource::<Chart>(),
+    }
+}
+
+#[derive(Component)]
 struct Dot(Entity);
 
 #[derive(Resource)]
@@ -88,7 +124,7 @@ const DIAL: f32 = 210.0;
 const MARKS: usize = 46;
 const MAP: f32 = 170.0;
 
-fn setup(mut commands: Commands, circuit: Res<Circuit>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let digits: Vec<_> = (0..10).map(|d| images.add(letters::image(&d.to_string()))).collect();
     let shadow = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.6) };
     let words = |size: f32, color: Color| (Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color), shadow);
@@ -159,22 +195,21 @@ fn setup(mut commands: Commands, circuit: Res<Circuit>, mut images: ResMut<Asset
     // The map, bottom left.
     commands
         .spawn((MapPanel, corner(Node { left: px(22), bottom: px(18), width: px(MAP), height: px(MAP), border_radius: BorderRadius::all(px(12)), ..default() }), BackgroundColor(UI_PANEL)))
-        .with_child((ImageNode::new(images.add(map_image(&circuit))), Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }));
+        .with_child((MapImage, ImageNode::default(), Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }));
     commands.insert_resource(Digits(digits));
 }
 
 /// Where on the map (0 to 1) a place on the ground is.
-fn on_map(circuit: &Circuit, at: Vec2) -> Vec2 {
-    let (low, high) = circuit.bounds();
+pub fn on_map(&Chart(low, high): &Chart, at: Vec2) -> Vec2 {
     let size = (high - low).max_element() * 1.16;
     (at - (low + high) / 2.0) / size + 0.5
 }
 
-fn map_image(circuit: &Circuit) -> Image {
+fn map_image(circuit: &Circuit, chart: &Chart) -> Image {
     const SIZE: usize = 340;
     let mut near = vec![f32::MAX; SIZE * SIZE];
     for s in &circuit.samples {
-        let c = on_map(circuit, s.pos.xz()) * SIZE as f32;
+        let c = on_map(chart, s.pos.xz()) * SIZE as f32;
         for y in (c.y as i32 - 7).max(0)..(c.y as i32 + 8).min(SIZE as i32) {
             for x in (c.x as i32 - 7).max(0)..(c.x as i32 + 8).min(SIZE as i32) {
                 let i = y as usize * SIZE + x as usize;
@@ -183,7 +218,7 @@ fn map_image(circuit: &Circuit) -> Image {
         }
     }
     let line = circuit.at_line(0.0);
-    let start = on_map(circuit, line.pos.xz()) * SIZE as f32;
+    let start = on_map(chart, line.pos.xz()) * SIZE as f32;
     let data = near
         .iter()
         .enumerate()
@@ -279,14 +314,15 @@ fn standings(
     mut field: Single<&mut Text, (With<FieldText>, Without<ListText>)>,
     mut list: Query<(&ListText, &mut Text, &mut TextColor)>,
     mut rows: Query<(&ListRow, &mut Visibility)>,
-    circuit: Res<Circuit>,
+    circuit: Option<Res<Circuit>>,
 ) {
+    let length = circuit.map_or(1.0, |c| c.length);
     let mut order: Vec<_> = racers.iter().collect();
     order.sort_by_key(|(r, _)| r.place);
     let me = order.iter().find(|(_, you)| *you).map(|(r, _)| *r);
     if let (Some(me), true) = (me, race.phase != Phase::Off) {
         put(&mut place, me.place.max(1).to_string());
-        let lap = ((me.progress / circuit.length).max(0.0) as u32 + 1).min(race.laps);
+        let lap = ((me.progress / length).max(0.0) as u32 + 1).min(race.laps);
         put(&mut field, format!("/ {}\nLap {lap} / {}", order.len(), race.laps));
     } else {
         put(&mut place, String::new());
@@ -307,10 +343,12 @@ fn standings(
     }
 }
 
-fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, race: Res<Race>, drifts: Res<Drifts>, ghosts: Option<Res<Ghosts>>, mut text: Single<&mut Text, With<TimesText>>) {
+fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, race: Res<Race>, drifts: Res<Drifts>, ghosts: Option<Res<Ghosts>>, notes: Res<Notes>, level: Option<Res<Level>>, mut text: Single<&mut Text, With<TimesText>>) {
     let timer = *car;
     let mut lines = Vec::new();
-    if timer.at.is_some() {
+    if level.is_some_and(|l| !l.is_track()) {
+        lines.extend(notes.0.iter().cloned());
+    } else if timer.at.is_some() {
         if race.phase == Phase::Off {
             lines.push(format!("lap {}   {}", timer.laps + 1, timer.running().map_or("-:--.---".into(), clock)));
             if let Some(gap) = ghosts.and_then(|g| g.gap).filter(|_| timer.running().is_some_and(|t| t > 1.0)) {
@@ -355,7 +393,7 @@ fn middle(
     says: Res<Banner>,
     drifts: Res<Drifts>,
     digits: Res<Digits>,
-    circuit: Res<Circuit>,
+    circuit: Option<Res<Circuit>>,
     car: Single<(&Transform, &CarState, &LapTimer), With<Player>>,
     time: Res<Time>,
     mut count: Single<(&mut ImageNode, &mut Node), With<CountImage>>,
@@ -375,7 +413,7 @@ fn middle(
         count.0.color = Color::srgba(1.0, 0.85, 0.3, (left.fract() * 2.2).min(1.0));
     }
     let (transform, state, timer) = *car;
-    let backwards = timer.at.is_some_and(|i| (transform.rotation * Vec3::NEG_Z).dot(circuit.samples[i].forward) < -0.3) && state.speed > 3.0;
+    let backwards = timer.at.zip(circuit).is_some_and(|(i, circuit)| (transform.rotation * Vec3::NEG_Z).dot(circuit.samples[i].forward) < -0.3) && state.speed > 3.0;
     *wrong = if backwards { *wrong + time.delta_secs() } else { 0.0 };
     let (words, color) = if says.left > 0.0 {
         (says.text.clone(), says.color.with_alpha((says.left * 3.0).min(1.0)))
@@ -401,7 +439,7 @@ fn middle(
 /// A dot for every car, the player's on top.
 fn map(
     mut commands: Commands,
-    circuit: Res<Circuit>,
+    chart: Res<Chart>,
     panel: Single<Entity, With<MapPanel>>,
     cars: Query<(Entity, &Transform, Option<&Livery>, Has<Player>, Has<Ghost>), With<CarState>>,
     mut dots: Query<(Entity, &Dot, &mut Node, &mut BackgroundColor)>,
@@ -414,7 +452,7 @@ fn map(
         };
         seen.push(*car);
         let size = if you { 13.0 } else { 10.0 };
-        let at = on_map(&circuit, transform.translation.xz()).clamp(Vec2::ZERO, Vec2::ONE) * MAP - size / 2.0;
+        let at = on_map(&chart, transform.translation.xz()).clamp(Vec2::ZERO, Vec2::ONE) * MAP - size / 2.0;
         (node.left, node.top) = (px(at.x), px(at.y));
         if let Some(livery) = livery {
             // Dark paints would vanish on the map.

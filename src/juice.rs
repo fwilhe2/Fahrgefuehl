@@ -118,6 +118,19 @@ struct Skids {
     last: EntityHashMap<[Option<(Vec3, Vec3, f32)>; 4]>,
 }
 
+/// Takes every mark away.
+pub fn wipe(world: &mut World) {
+    let Some(mut skids) = world.get_resource_mut::<Skids>() else { return };
+    let mut gone = std::mem::take(&mut skids.done);
+    gone.extend(skids.current.take().map(|c| c.0));
+    skids.positions.clear();
+    skids.colors.clear();
+    skids.last.clear();
+    for entity in gone {
+        world.entity_mut(entity).despawn();
+    }
+}
+
 fn setup(mut skids: ResMut<Skids>, mut materials: ResMut<Assets<StandardMaterial>>) {
     skids.material = materials.add(StandardMaterial {
         base_color: Color::WHITE,

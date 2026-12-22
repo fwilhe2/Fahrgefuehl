@@ -7,28 +7,28 @@ use bevy::prelude::*;
 
 use crate::{
     circuit::{Circuit, WIDTH},
+    level::Build,
     scenery::Flats,
     shapes::{Shape, srgb},
     textures::hash,
+    tracks::TRACKS,
 };
 
 /// The village's middle, x and z, and how far it reaches, m.
 pub const VILLAGE: (Vec2, f32) = (Vec2::new(590.0, -1010.0), 105.0);
-/// Bridges: metres past the start line, and what they say.
-pub const BRIDGES: &[(f32, &str)] = &[(270.0, "SCHWUNG HOLEN"), (1890.0, "FAHRGEFÜHL")];
 const TURBINES: &[(f32, f32)] = &[(-520.0, -1750.0), (-250.0, -1880.0), (60.0, -1960.0), (1650.0, -1250.0), (1790.0, -960.0), (1850.0, -650.0), (-900.0, -500.0), (-980.0, -180.0)];
 
 pub struct LandmarksPlugin;
 
 impl Plugin for LandmarksPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, build).add_systems(Update, spin);
+        app.add_systems(Build, build.run_if(resource_exists::<Circuit>)).add_systems(Update, spin);
     }
 }
 
 /// A turbine's rotor and how fast it turns, rad/s.
 #[derive(Component)]
-struct Rotor(f32);
+pub struct Rotor(pub f32);
 
 fn spin(time: Res<Time>, mut rotors: Query<(&Rotor, &mut Transform)>) {
     for (Rotor(rate), mut transform) in &mut rotors {
@@ -37,7 +37,7 @@ fn spin(time: Res<Time>, mut rotors: Query<(&Rotor, &mut Transform)>) {
 }
 
 /// A house: walls, a gabled roof along x, windows.
-fn house(shape: &mut Shape, at: Transform, size: Vec3, seed: u32) {
+pub fn house(shape: &mut Shape, at: Transform, size: Vec3, seed: u32) {
     let r = |k: i32| hash(k, 3, seed);
     let wall = srgb(0.93, 0.90, 0.83).lerp([srgb(0.88, 0.74, 0.55), srgb(0.82, 0.84, 0.84), srgb(0.90, 0.82, 0.66)][(r(0) * 2.99) as usize], r(1));
     let roof = srgb(0.52, 0.21, 0.14).lerp(srgb(0.36, 0.22, 0.18), r(2));
@@ -68,7 +68,7 @@ fn house(shape: &mut Shape, at: Transform, size: Vec3, seed: u32) {
     }
 }
 
-fn church(shape: &mut Shape, at: Transform) {
+pub fn church(shape: &mut Shape, at: Transform) {
     house(shape, at * Transform::from_xyz(9.0, 0.0, 0.0), Vec3::new(18.0, 7.5, 9.0), 4);
     let (stone, slate) = (srgb(0.90, 0.88, 0.82), srgb(0.20, 0.27, 0.27));
     shape.cuboid(at * Transform::from_xyz(-2.5, 9.0, 0.0), Vec3::new(5.4, 20.0, 5.4), stone);
@@ -82,11 +82,34 @@ fn church(shape: &mut Shape, at: Transform) {
     }
 }
 
-fn build(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let flats = Flats::new(&circuit);
+const SHELL: Vec3 = Vec3::new(0.85, 0.87, 0.89);
+
+/// Where a turbine's rotor is, from its foot.
+pub fn hub(turn: Quat) -> Vec3 {
+    Vec3::Y * 74.6 + turn * Vec3::Z * 5.0
+}
+
+pub fn tower(shape: &mut Shape, foot: Vec3, turn: Quat) {
+    shape.round(Transform::from_translation(foot), 2.1, 1.1, 74.0, 14, SHELL);
+    shape.cuboid(Transform::from_translation(foot + Vec3::Y * 74.6).with_rotation(turn), Vec3::new(2.6, 2.8, 8.0), SHELL);
+}
+
+pub fn rotor() -> Shape {
+    let mut rotor = Shape::default();
+    rotor.egg(Transform::from_xyz(0.0, 0.0, 0.3), Vec3::new(1.3, 1.3, 1.9), SHELL);
+    for k in 0..3 {
+        let turn = Transform::from_rotation(Quat::from_rotation_z(TAU * k as f32 / 3.0));
+        rotor.round(turn * Transform::from_rotation(Quat::from_rotation_y(0.5)).with_scale(Vec3::new(1.0, 1.0, 0.22)), 1.25, 0.25, 33.0, 8, SHELL);
+    }
+    rotor
+}
+
+fn build(mut commands: Commands, circuit: Res<Circuit>, flats: Res<Flats>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let home = circuit.track.key == TRACKS[0].key;
     let plain = materials.add(StandardMaterial { perceptual_roughness: 0.8, reflectance: 0.3, ..default() });
     let ground = |p: Vec2| Vec3::new(p.x, flats.height(p), p.y);
 
+    if home {
     // The village: houses in rings round the church, turned to it more or less.
     let mut village = Shape::default();
     church(&mut village, Transform::from_translation(ground(VILLAGE.0)).with_rotation(Quat::from_rotation_y(0.4)));
@@ -103,13 +126,18 @@ fn build(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asset
         }
     }
     commands.spawn((Name::new("Village"), Mesh3d(meshes.add(village.mesh())), MeshMaterial3d(plain.clone())));
+    }
 
     // Bridges for people, with something to read.
     let (concrete, dark, white, red) = (srgb(0.70, 0.69, 0.66), srgb(0.06, 0.07, 0.09), srgb(0.92, 0.92, 0.90), srgb(0.78, 0.10, 0.07));
     let mut bridges = Shape::default();
-    for &(metres, text) in BRIDGES {
+    for &(metres, text) in circuit.track.bridges {
         let mut at = circuit.along(metres);
-        at.translation.y = 0.0;
+        // On the road's level, which is the ground's or climbs with it.
+        at.translation.y -= 0.66;
+        if at.translation.y < 0.3 {
+            at.translation.y = 0.0;
+        }
         let put = |x: f32, y: f32, z: f32| at * Transform::from_xyz(x, y, z);
         let reach = WIDTH / 2.0 + 3.2;
         bridges.cuboid(put(0.0, 6.3, 0.0), Vec3::new(2.0 * reach + 4.0, 0.45, 3.4), concrete);
@@ -130,26 +158,22 @@ fn build(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asset
     commands.spawn((Name::new("Bridges"), Mesh3d(meshes.add(bridges.mesh())), MeshMaterial3d(plain.clone())));
 
     // Turbines.
-    let shell = srgb(0.93, 0.94, 0.95);
     let mut towers = Shape::default();
-    let mut rotor = Shape::default();
-    rotor.egg(Transform::from_xyz(0.0, 0.0, 0.3), Vec3::new(1.3, 1.3, 1.9), shell);
-    for k in 0..3 {
-        let turn = Transform::from_rotation(Quat::from_rotation_z(TAU * k as f32 / 3.0));
-        rotor.round(turn * Transform::from_rotation(Quat::from_rotation_y(0.5)).with_scale(Vec3::new(1.0, 1.0, 0.22)), 1.25, 0.25, 33.0, 8, shell);
-    }
-    let rotor = meshes.add(rotor.mesh());
-    for (k, &(x, z)) in TURBINES.iter().enumerate() {
+    let rotor = meshes.add(rotor().mesh());
+    // On the hills round about, elsewhere.
+    let (low, high) = circuit.bounds();
+    let (middle, reach) = ((low + high) / 2.0, (high - low) / 2.0 + 620.0);
+    let elsewhere: Vec<(f32, f32)> = (0..7).map(|k| (middle + Vec2::from_angle(0.62 * k as f32 + 2.6) * reach).into()).collect();
+    for (k, &(x, z)) in if home { TURBINES } else { &elsewhere[..] }.iter().enumerate() {
         let foot = ground(Vec2::new(x, z)) - Vec3::Y * 2.0;
         let turn = Quat::from_rotation_y(0.5 + 0.2 * hash(k as i32, 0, 12));
-        towers.round(Transform::from_translation(foot), 2.1, 1.1, 74.0, 14, shell);
-        towers.cuboid(Transform::from_translation(foot + Vec3::Y * 74.6).with_rotation(turn), Vec3::new(2.6, 2.8, 8.0), shell);
+        tower(&mut towers, foot, turn);
         commands.spawn((
             Name::new("Rotor"),
             Rotor(0.75 + 0.3 * hash(k as i32, 1, 12)),
             Mesh3d(rotor.clone()),
             MeshMaterial3d(plain.clone()),
-            Transform::from_translation(foot + Vec3::Y * 74.6 + turn * Vec3::Z * 5.0).with_rotation(turn * Quat::from_rotation_z(k as f32)),
+            Transform::from_translation(foot + hub(turn)).with_rotation(turn * Quat::from_rotation_z(k as f32)),
         ));
     }
     commands.spawn((Name::new("Towers"), Mesh3d(meshes.add(towers.mesh())), MeshMaterial3d(plain)));

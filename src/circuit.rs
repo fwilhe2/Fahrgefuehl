@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use crate::{
     car::{CarInput, CarSpec, CarState, Layer, RoadGrip, reset_cars},
     controls::{Bot, Player},
+    tracks::{self, Bed, TRACKS, Track},
 };
 
 /// Road width, m.
@@ -26,8 +27,6 @@ const LIFT: f32 = 0.04;
 /// Wall height above the road's edge, and thickness, m.
 pub const WALL_HEIGHT: f32 = 0.9;
 pub const WALL_THICK: f32 = 0.8;
-/// The timing line is this far along the loop, m.
-const START_AT: f32 = 40.0;
 /// The grid: where a car starts, this far before the line, m.
 const GRID: f32 = 25.0;
 
@@ -85,6 +84,7 @@ impl Sample {
 
 #[derive(Resource)]
 pub struct Circuit {
+    pub track: &'static Track,
     pub samples: Vec<Sample>,
     pub length: f32,
     /// Sample indices of the start line and the two sector lines.
@@ -96,17 +96,27 @@ pub struct Circuit {
 }
 
 impl Circuit {
+    /// The first circuit.
     pub fn build() -> Self {
-        let (end, _) = walk(&layout(0.0, 0.0));
-        let link = end.x - ORIGIN.x;
-        let back = ORIGIN.y - end.y;
-        let (_, samples) = walk(&layout(link, back));
+        Self::of(&TRACKS[0])
+    }
+
+    pub fn of(track: &'static Track) -> Self {
+        let points = (track.points)();
+        let samples = if points.is_empty() {
+            let (end, _) = walk(&layout(0.0, 0.0));
+            let link = end.x - ORIGIN.x;
+            let back = ORIGIN.y - end.y;
+            walk(&layout(link, back)).1
+        } else {
+            follow(&tracks::curve(&points, STEP), track)
+        };
         let length = samples.len() as f32 * STEP;
         let at = |s: f32| ((s.rem_euclid(length)) / STEP) as usize % samples.len();
-        let lines = [at(START_AT), at(START_AT + length / 3.0), at(START_AT + 2.0 * length / 3.0)];
+        let lines = [at(track.line), at(track.line + length / 3.0), at(track.line + 2.0 * length / 3.0)];
         let ideal = racing_line(&samples);
         let plan = speed_plan(&samples, &ideal);
-        Self { samples, length, lines, plan, ideal }
+        Self { track, samples, length, lines, plan, ideal }
     }
 
     pub fn wrap(&self, i: isize) -> usize {
@@ -117,7 +127,12 @@ impl Circuit {
     /// first; and how far away it is.
     pub fn nearest(&self, pos: Vec3, hint: Option<usize>) -> (usize, f32) {
         let flat = |i: usize| (self.samples[i].pos - pos).with_y(0.0).length();
-        let best = |range: &mut dyn Iterator<Item = usize>| range.map(|i| (i, flat(i))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        // Height counts too: where the road crosses itself, the one it is on.
+        let far = |i: usize| self.samples[i].pos.distance_squared(pos);
+        let best = |range: &mut dyn Iterator<Item = usize>| {
+            let i = range.map(|i| (i, far(i))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+            (i, flat(i))
+        };
         if let Some(h) = hint {
             let near = best(&mut (-40..=40).map(|d| self.wrap(h as isize + d)));
             if near.1 < WIDTH {
@@ -158,10 +173,62 @@ impl Circuit {
         Transform::from_translation(sample.pos + Vec3::Y * 0.62).looking_to(sample.forward, Vec3::Y)
     }
 
+    /// How far down the walls of a piece of road reach, given how high its
+    /// edge is there.
+    pub fn foot(&self, edge: f32) -> f32 {
+        match self.track.bed {
+            Bed::Flat => 0.0,
+            Bed::Land => edge - 11.0,
+            Bed::Pillars => if edge > 1.6 { edge - DECK } else { 0.0 },
+        }
+    }
+
     /// Distance from the start line, along the loop, m.
     pub fn from_line(&self, i: usize) -> f32 {
         self.wrap(i as isize - self.lines[0] as isize) as f32 * STEP
     }
+}
+
+/// How thick a road on pillars is, m.
+pub const DECK: f32 = 1.1;
+
+/// Samples of a road through `points`, a step apart: which way it goes,
+/// how it bends, and the banking for that.
+fn follow(points: &[Vec3], track: &Track) -> Vec<Sample> {
+    let n = points.len();
+    let at = |i: usize, d: isize| points[(i as isize + d).rem_euclid(n as isize) as usize];
+    let bend: Vec<f32> = (0..n)
+        .map(|i| {
+            let (a, b, c) = (at(i, -3).xz(), at(i, 0).xz(), at(i, 3).xz());
+            let (u, v, w) = (b - a, c - b, c - a);
+            let k = -2.0 * u.perp_dot(v) / (u.length() * v.length() * w.length());
+            // As good as straight.
+            if k.abs() < 1.0 / 1500.0 { 0.0 } else { k }
+        })
+        .collect();
+    let (most, full) = track.bank;
+    let bank: Vec<f32> = bend.iter().map(|k| -(k / full).clamp(-1.0, 1.0) * most.to_radians()).collect();
+    (0..n)
+        .map(|i| {
+            // Eased in over 40 m either way.
+            const EASE: isize = 20;
+            let (mut lean, mut all) = (0.0, 0.0);
+            for d in -EASE..=EASE {
+                let w = 0.5 + 0.5 * (PI * d as f32 / (EASE + 1) as f32).cos();
+                lean += w * bank[(i as isize + d).rem_euclid(n as isize) as usize];
+                all += w;
+            }
+            let lean = lean / all;
+            let forward = (at(i, 1) - at(i, -1)).with_y(0.0).normalize();
+            Sample {
+                pos: points[i] + Vec3::Y * (LIFT + 0.5 * WIDTH * lean.tan().abs()),
+                forward,
+                right: forward.cross(Vec3::Y),
+                lean,
+                curvature: bend[i],
+            }
+        })
+        .collect()
 }
 
 /// Samples the layout; returns where it ends and the samples.
@@ -219,6 +286,7 @@ fn walk(layout: &[Segment]) -> (Vec2, Vec<Sample>) {
 fn speed_plan(samples: &[Sample], ideal: &[f32]) -> Vec<f32> {
     const LATERAL: f32 = 20.5;
     const BRAKING: f32 = 19.0;
+    const CREST: f32 = 18.0;
     let n = samples.len();
     let at = |i: usize| (samples[i % n].pos + samples[i % n].right * ideal[i % n]).xz();
     // The line's bend, over 12 m either way.
@@ -233,7 +301,10 @@ fn speed_plan(samples: &[Sample], ideal: &[f32]) -> Vec<f32> {
         .map(|i| {
             let k = (0..5).map(|d| bend[(i + n + d - 2) % n]).fold(0.0, f32::max);
             let bank = samples[i].lean.abs().sin() * 9.81 * 1.5;
-            ((LATERAL + bank) / k.max(1e-4)).sqrt().min(90.0)
+            // Over a crest, not so fast that it takes off for long.
+            let y = |d: usize| samples[(i + n + d - 6) % n].pos.y;
+            let crest = ((2.0 * y(6) - y(0) - y(12)) / (6.0 * STEP).powi(2)).max(0.0);
+            ((LATERAL + bank) / k.max(1e-4)).sqrt().min(90.0).min((CREST / crest.max(1e-5)).sqrt())
         })
         .collect();
     // Backwards twice round, so braking carries over the loop's end.
@@ -305,7 +376,8 @@ pub fn spawn_circuit(commands: &mut Commands, circuit: &Circuit) {
         for sample in &circuit.samples {
             let edge = sample.across(side * WIDTH / 2.0, 0.0);
             let (top, back) = (edge.y + WALL_HEIGHT, sample.right * side * WALL_THICK);
-            vertices.extend([edge.with_y(-0.5), edge.with_y(top), (edge + back).with_y(top), (edge + back).with_y(-0.5)]);
+            let foot = circuit.foot(edge.y) - 0.5;
+            vertices.extend([edge.with_y(foot), edge.with_y(top), (edge + back).with_y(top), (edge + back).with_y(foot)]);
         }
         let mut indices = Vec::with_capacity(6 * n);
         for i in 0..n as u32 {
@@ -437,7 +509,8 @@ pub fn reset_onto_road(circuit: Option<Res<Circuit>>, mut cars: Query<(&CarInput
             continue;
         }
         let (i, distance) = circuit.nearest(pos.0, timer.at);
-        if distance > WIDTH + 10.0 {
+        // From the proving ground there is no way back but driving.
+        if circuit.track.bed == Bed::Flat && circuit.track.key == TRACKS[0].key && distance > WIDTH + 10.0 {
             continue;
         }
         let sample = circuit.samples[i];
@@ -478,6 +551,18 @@ impl Default for Aim {
     fn default() -> Self {
         Self { offset: 0.0, pace: 1.0, limit: f32::MAX }
     }
+}
+
+/// The stick for driving to a point: the arc through it, as a share of the
+/// tightest turn the car can do.
+pub fn steer_to(spec: &CarSpec, speed: f32, pos: Vec3, rot: Quat, target: Vec3) -> f32 {
+    let local = rot.inverse() * (target - pos);
+    let alpha = local.x.atan2(-local.z);
+    if alpha.abs() > 1.4 {
+        return alpha.signum();
+    }
+    let wheel = (2.0 * spec.wheelbase * alpha.sin() / local.with_y(0.0).length().max(1.0)).atan();
+    (speed * wheel.tan() / spec.wheelbase / spec.max_yaw(speed).max(0.01)).clamp(-1.0, 1.0)
 }
 
 /// Room for a car's middle either side of the road's, m.
@@ -522,9 +607,11 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
 /// `T`: from the circuit to the proving ground and back.
 pub fn switch_ground(
     keys: Res<ButtonInput<KeyCode>>,
-    circuit: Res<Circuit>,
+    circuit: Option<Res<Circuit>>,
     mut cars: Query<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut LapTimer), With<Player>>,
 ) {
+    // The proving ground lies beside the first circuit only.
+    let Some(circuit) = circuit.filter(|c| c.track.key == TRACKS[0].key) else { return };
     if !keys.just_pressed(KeyCode::KeyT) {
         return;
     }
@@ -566,6 +653,35 @@ mod tests {
         // In the hairpin (a right turn) it touches the inside.
         let tight = circuit.samples.iter().zip(&circuit.ideal).filter(|(s, _)| s.curvature < -1.0 / 30.0).map(|(_, o)| *o).fold(f32::MIN, f32::max);
         assert!(tight > 3.0, "hairpin apex at {tight}");
+    }
+
+    /// Every circuit can be driven: it closes, its bends are wide enough,
+    /// its slopes gentle, and it keeps clear of itself.
+    #[test]
+    fn the_circuits_are_sound() {
+        for track in &TRACKS {
+            let circuit = Circuit::of(track);
+            let (s, n) = (&circuit.samples, circuit.samples.len());
+            for i in 0..n {
+                let next = &s[(i + 1) % n];
+                let step = s[i].pos.xz().distance(next.pos.xz());
+                assert!((1.5..2.5).contains(&step), "{}: a step of {step} at {}", track.name, i * 2);
+                assert!((next.pos.y - s[i].pos.y).abs() / step < 0.16, "{}: steep at {}", track.name, i * 2);
+                assert!(s[i].curvature.abs() < 1.0 / 22.0, "{}: tight at {}", track.name, i * 2);
+                assert!(s[i].forward.dot(next.forward) > 0.99, "{}: a corner at {}", track.name, i * 2);
+                for j in (i + 40..n).step_by(3) {
+                    let round = (j - i).min(n - (j - i));
+                    let apart = s[i].pos.xz().distance(s[j].pos.xz());
+                    let over = (s[i].pos.y - s[j].pos.y).abs();
+                    assert!(round < 40 || apart > WIDTH + 14.0 || over > 7.0, "{}: {apart:.0} m apart, {over:.1} m over at {} and {}", track.name, i * 2, j * 2);
+                }
+            }
+            // Level and straight where the grid and the gantry are.
+            for metres in [-36.0, -30.0, 0.0, 60.0, 90.0] {
+                let sample = circuit.at_line(metres);
+                assert!(sample.pos.y < 0.4 && sample.curvature.abs() < 0.002, "{}: the start at {metres}: {sample:?}", track.name);
+            }
+        }
     }
 
     #[test]

@@ -9,11 +9,14 @@ use crate::{
     controls::{Bot, Controls, Player},
     hud::{UI_DIM, UI_PANEL, UI_RED},
     letters,
+    level::{self, Level},
+    loading,
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
     settings::{Graphics, Quality},
     sky::Mood,
     sound::Muted,
+    tracks::TRACKS,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -25,11 +28,23 @@ pub enum Mode {
     Free,
 }
 
+impl Mode {
+    /// Where it is played; the menu stays wherever one was.
+    fn level(self, track: usize, now: Option<Level>) -> Level {
+        match self {
+            Mode::Menu => now.unwrap_or(Level::Track(track)),
+            Mode::Race | Mode::TimeTrial | Mode::Free => Level::Track(track),
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct Game {
     pub mode: Mode,
     pub paused: bool,
     pub paint: usize,
+    /// The circuit chosen, of [`TRACKS`].
+    pub track: usize,
     /// The race's result is up.
     pub results: bool,
 }
@@ -69,7 +84,7 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let set = |name: &str| std::env::var_os(name).is_some();
         // Scripted runs go straight to driving; `RACING_MODE` says what.
-        let scripted = ["RACING_DRIVE", "RACING_REPLAY", "RACING_SCREENSHOT", "RACING_TOUR", "RACING_START"].into_iter().any(set);
+        let scripted = ["RACING_DRIVE", "RACING_REPLAY", "RACING_SCREENSHOT", "RACING_TOUR", "RACING_START", "RACING_LEVEL"].into_iter().any(set);
         let first = match std::env::var("RACING_MODE").as_deref() {
             Ok("menu") => Mode::Menu,
             Ok("race") => Mode::Race,
@@ -78,10 +93,11 @@ impl Plugin for GamePlugin {
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
-        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, results: false })
+        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, results: false })
             .insert_resource(Wanted(Some(first)))
             .init_resource::<Banner>()
             .init_resource::<Menu>()
+            .add_systems(Startup, first_level)
             .add_systems(Update, (choose, enter, show, race_news, banner).chain());
     }
 }
@@ -90,8 +106,34 @@ impl Plugin for GamePlugin {
 #[derive(Resource)]
 pub struct Wanted(pub Option<Mode>);
 
-fn enter(world: &mut World) {
-    let Some(mode) = world.resource_mut::<Wanted>().0.take() else { return };
+/// The first place, behind the curtain that is down already.
+fn first_level(world: &mut World) {
+    let mode = world.resource::<Wanted>().0.unwrap_or_default();
+    let level = mode.level(world.resource::<Game>().track, None);
+    level::load(world, level, false);
+}
+
+fn enter(world: &mut World, mut frames: Local<u32>, mut been: Local<bool>) {
+    let Some(mode) = world.resource::<Wanted>().0 else { return };
+    let now = world.get_resource::<Level>().copied();
+    let level = mode.level(world.resource::<Game>().track, now);
+    // A track is the same every time; elsewhere things get knocked about.
+    let anew = *been && !level.is_track() && mode != Mode::Menu;
+    if now != Some(level) || anew {
+        // The curtain first, on screen, then the work behind it.
+        *frames += 1;
+        if *frames == 1 {
+            let _ = world.run_system_cached(loading::hang);
+        }
+        if *frames < 3 {
+            return;
+        }
+        *frames = 0;
+        race::stop(world);
+        level::load(world, level, true);
+    }
+    *been = true;
+    world.resource_mut::<Wanted>().0 = None;
     let Ok(player) = world.query_filtered::<Entity, With<Player>>().single(world) else {
         world.resource_mut::<Wanted>().0 = Some(mode);
         return;
@@ -104,8 +146,11 @@ fn enter(world: &mut World) {
     }
     race::stop(world);
     let pose = {
-        let circuit = world.resource::<Circuit>();
-        if mode == Mode::Menu { circuit.along(-13.0) } else { circuit.grid() }
+        let circuit = world.get_resource::<Circuit>();
+        match circuit {
+            Some(circuit) if mode == Mode::Menu => circuit.along(-13.0),
+            _ => level.start(circuit),
+        }
     };
     if !(first && scripted) {
         race::place(world, player, pose);
@@ -121,7 +166,10 @@ fn enter(world: &mut World) {
     game.paused = false;
     game.results = false;
     world.resource_mut::<Menu>().at = 0;
-    world.resource_mut::<Time<Virtual>>().unpause();
+    // The curtain, if it is down, lets time go on when it goes up.
+    if world.query_filtered::<(), With<loading::Curtain>>().iter(world).next().is_none() {
+        world.resource_mut::<Time<Virtual>>().unpause();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,6 +177,7 @@ enum Item {
     Race,
     TimeTrial,
     Free,
+    Track,
     Rivals,
     Laps,
     Paint,
@@ -142,7 +191,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
@@ -165,6 +214,7 @@ impl Item {
             Item::Race => "Race".into(),
             Item::TimeTrial => "Time trial".into(),
             Item::Free => "Free drive".into(),
+            Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
@@ -257,6 +307,7 @@ fn choose(
             let k = Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1) as i32;
             race.skill = Skill::ALL[(k + step).rem_euclid(3) as usize];
         }
+        Item::Track if step != 0 => game.track = (game.track as i32 + step).rem_euclid(TRACKS.len() as i32) as usize,
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
         Item::Paint if step != 0 => {
             game.paint = (game.paint as i32 + step).rem_euclid(PAINTS.len() as i32) as usize;
@@ -381,19 +432,20 @@ fn show(
                     panel
                         .spawn((
                             Row(k),
-                            Node { padding: UiRect::axes(px(14), px(4)), border_radius: BorderRadius::all(px(5)), ..default() },
+                            Node { padding: UiRect::axes(px(14), px(2)), border_radius: BorderRadius::all(px(5)), ..default() },
                             BackgroundColor(if on { UI_RED } else { Color::NONE }),
                         ))
                         .with_child(text(20.0, if on { Color::WHITE } else { UI_DIM }, label));
                 }
             });
             if main {
-                let best = score::record().map_or("no lap on record yet".into(), |t| format!("best lap {}", clock(t)));
+                let best = score::record(game.track).map_or("no lap on record on this track yet".into(), |t| format!("best lap on this track {}", clock(t)));
                 root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
             }
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
-                        Drifting and slipstreaming fill the boost.     F1 tuning  F2 telemetry  B bot drives  T proving ground";
+                        Drifting and slipstreaming fill the boost.\n\
+                        F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
             root.spawn((
                 text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
                 TextLayout::justify(if main { Justify::Left } else { Justify::Center }),
@@ -403,12 +455,12 @@ fn show(
 }
 
 /// Countdown, final lap, the finish.
-fn race_news(race: Res<Race>, mut game: ResMut<Game>, mut banner: ResMut<Banner>, me: Query<&Racer, With<Player>>, circuit: Res<Circuit>, mut before: Local<(u32, bool)>) {
+fn race_news(race: Res<Race>, mut game: ResMut<Game>, mut banner: ResMut<Banner>, me: Query<&Racer, With<Player>>, circuit: Option<Res<Circuit>>, mut before: Local<(u32, bool)>) {
     if game.mode != Mode::Race {
         *before = (0, false);
         return;
     }
-    let Ok(me) = me.single() else { return };
+    let (Ok(me), Some(circuit)) = (me.single(), circuit) else { return };
     match race.phase {
         Phase::Countdown(_) => *before = (0, false),
         Phase::Racing => {
@@ -472,7 +524,7 @@ mod tests {
             .init_resource::<Graphics>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
-            .insert_resource(Game { mode, paused: false, paint: 0, results: false })
+            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, results: false })
             .add_systems(Update, choose);
         app.world_mut().spawn(Window::default());
         app
@@ -501,7 +553,7 @@ mod tests {
     #[test]
     fn choices_change_and_come_round() {
         let mut app = app(Mode::Menu);
-        for item in [Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
+        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
             let at = MAIN.iter().position(|i| *i == item).unwrap();
             app.world_mut().resource_mut::<Menu>().at = at;
             let label = |app: &App| {

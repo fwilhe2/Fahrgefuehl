@@ -13,6 +13,7 @@ use crate::{
     circuit::{self, Circuit, LapTimer},
     car::{self, CarInput, CarSpec, CarState, PHYSICS_HZ, car_bundle, gear_top_speed},
     track,
+    tracks::TRACKS,
 };
 
 const DT: f32 = 1.0 / PHYSICS_HZ as f32;
@@ -68,7 +69,7 @@ impl Sim {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / PHYSICS_HZ)));
-        track::spawn_ground(&mut app.world_mut().commands());
+        track::spawn_ground(&mut app.world_mut().commands(), true);
         if features {
             track::spawn_features(&mut app.world_mut().commands());
         }
@@ -319,7 +320,7 @@ pub fn run(spec: CarSpec) {
 
     landing(&spec);
     walls(&spec);
-    laps(&spec);
+    laps(&spec, None);
 }
 
 /// How a car came down from a jump or a drop.
@@ -568,9 +569,12 @@ pub fn walls(spec: &CarSpec) {
 
 /// The bot drives three laps of the circuit: lap times to compare tunings
 /// by, and a check that the circuit can be driven.
-pub fn laps(spec: &CarSpec) {
-    println!("\ncircuit: the bot drives three laps from the grid");
-    let mut sim = Sim::on_circuit(spec);
+pub fn laps(spec: &CarSpec, track: Option<&str>) {
+    let track = TRACKS.iter().find(|t| Some(t.key) == track).unwrap_or(&TRACKS[0]);
+    println!("\n{}: the bot drives three laps from the grid", track.name);
+    let circuit = Circuit::of(track);
+    let grid = circuit.grid();
+    let mut sim = Sim::with(spec, 0.0, grid, false, Some(circuit));
     sim.trace = false;
     let trace = tracing("lap");
     let (mut walls, mut on_wall, mut stuck, mut slow, mut slip, mut air, mut flying) = (0, false, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32);

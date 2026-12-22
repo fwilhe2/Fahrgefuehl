@@ -11,9 +11,11 @@ use crate::{hud::UI_RED, letters};
 
 /// Whether everything on screen can be drawn; frames in a row it could.
 #[derive(Resource, Default)]
-struct Ready {
+pub struct Ready {
     now: bool,
     frames: u32,
+    /// When the curtain came down, in real seconds.
+    since: f32,
 }
 
 #[derive(Component)]
@@ -36,8 +38,10 @@ fn look(mut main: ResMut<MainWorld>, pipelines: Res<PipelineCache>) {
     }
 }
 
-fn hang(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut time: ResMut<Time<Virtual>>) {
+/// Brings the curtain down; it goes up again when all is there.
+pub fn hang(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut time: ResMut<Time<Virtual>>, real: Res<Time<Real>>, mut ready: ResMut<Ready>) {
     time.pause();
+    *ready = Ready { since: real.elapsed_secs(), ..default() };
     commands
         .spawn((
             Curtain,
@@ -68,10 +72,14 @@ fn lift(
     mut curtain: Query<(Entity, &mut BackgroundColor), With<Curtain>>,
     mut left: Local<Option<f32>>,
 ) {
-    let Ok((entity, mut color)) = curtain.single_mut() else { return };
+    let Ok((entity, mut color)) = curtain.single_mut() else {
+        *left = None;
+        return;
+    };
+    let hung = real.elapsed_secs() - ready.since;
     // A few frames in a row: what is drawn asks for its shaders only then.
     ready.frames = if ready.now { ready.frames + 1 } else { 0 };
-    if left.is_none() && (ready.frames > 12 && real.elapsed_secs() > 0.5 || real.elapsed_secs() > 20.0) {
+    if left.is_none() && (ready.frames > 12 && hung > 0.5 || hung > 20.0) {
         *left = Some(0.35);
         time.unpause();
         commands.entity(entity).despawn_related::<Children>();

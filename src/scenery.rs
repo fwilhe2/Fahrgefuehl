@@ -12,9 +12,11 @@ use bevy::{math::Affine2, prelude::*};
 use crate::{
     car::{Layer, Meadow},
     circuit::{Circuit, STEP, WIDTH},
+    level::Build,
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
     track::Piece,
+    tracks::{Bed, TRACKS},
     trees::{self, Growth, tree},
 };
 
@@ -27,8 +29,19 @@ const CELL: f32 = 25.0;
 /// Paved: the proving ground, x and z from and to, on cell borders.
 pub const APRON: (Vec2, Vec2) = (Vec2::new(-150.0, -1250.0), Vec2::new(175.0, 50.0));
 
-/// The parts that must stay flat: x and z from and to.
-pub struct Flats([(Vec2, Vec2); 2]);
+/// How the land lies: level where something is built, hills beyond; or
+/// rising and falling with a road.
+#[derive(Resource)]
+pub struct Flats {
+    /// The parts that must stay flat: x and z from and to.
+    flat: Vec<(Vec2, Vec2)>,
+    /// Paved, on cell borders: the land leaves a hole for it.
+    pub paved: Option<(Vec2, Vec2)>,
+    /// What trees keep close round: x and z from and to.
+    middle: (Vec2, Vec2),
+    /// A road the land follows: a point of it every 8 m.
+    road: Vec<Vec3>,
+}
 
 fn beyond(rect: &(Vec2, Vec2), p: Vec2) -> f32 {
     (rect.0 - p).max(p - rect.1).max(Vec2::ZERO).length()
@@ -42,11 +55,39 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 impl Flats {
     pub fn new(circuit: &Circuit) -> Self {
         let (low, high) = circuit.bounds();
-        Self([APRON, (low - 40.0, high + 40.0)])
+        let middle = (low - 40.0, high + 40.0);
+        if circuit.track.bed == Bed::Land {
+            let road = circuit.samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos).collect();
+            return Self { flat: Vec::new(), paved: None, middle, road };
+        }
+        let home = circuit.track.key == TRACKS[0].key;
+        let flat = if home { vec![APRON, middle] } else { vec![middle] };
+        Self { flat, paved: home.then_some(APRON), middle, road: Vec::new() }
+    }
+
+    /// Level and paved here, hills round it.
+    pub fn pad(pad: (Vec2, Vec2)) -> Self {
+        Self { flat: vec![pad], paved: Some(pad), middle: pad, road: Vec::new() }
+    }
+
+    /// How far a point is from the flat parts, m.
+    fn out(&self, p: Vec2) -> f32 {
+        if self.road.is_empty() {
+            self.flat.iter().map(|r| beyond(r, p)).fold(f32::MAX, f32::min)
+        } else {
+            beyond(&self.middle, p)
+        }
+    }
+
+    fn from_paved(&self, p: Vec2) -> f32 {
+        self.paved.map_or(f32::MAX, |r| beyond(&r, p))
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
-        let d = beyond(&self.0[0], p).min(beyond(&self.0[1], p));
+        if !self.road.is_empty() {
+            return self.beside_road(p);
+        }
+        let d = self.out(p);
         if d < 60.0 {
             return 0.0;
         }
@@ -55,24 +96,49 @@ impl Flats {
         let ridge = 1.0 - (2.0 * fbm(p.x / 1100.0 + 9.0, p.y / 1100.0, 0, 4, 77) - 1.0).abs();
         smoothstep(60.0, 420.0, d) * 34.0 * rolling + smoothstep(350.0, 2300.0, d) * 330.0 * ridge.powi(3)
     }
+
+    /// Just under the road near it, and its height from further off mixed
+    /// into the hills beyond.
+    fn beside_road(&self, p: Vec2) -> f32 {
+        // Every triangle the road lies over has its corners this near.
+        const UNDER: f32 = 36.0;
+        let (mut near, mut low) = (f32::MAX, f32::MAX);
+        let (mut sum, mut all) = (0.0, 0.0);
+        for q in &self.road {
+            let d2 = q.xz().distance_squared(p);
+            near = near.min(d2);
+            if d2 < (UNDER + 8.0) * (UNDER + 8.0) {
+                low = low.min(q.y);
+            }
+            let w = 1.0 / (d2 + 900.0).powi(2);
+            sum += w * q.y;
+            all += w;
+        }
+        let (d, around) = (near.sqrt(), sum / all);
+        let low = if low < f32::MAX { low - 0.6 } else { around - 0.6 };
+        let rolling = fbm(p.x / 210.0, p.y / 210.0, 0, 3, 41);
+        let ridge = 1.0 - (2.0 * fbm(p.x / 1100.0 + 9.0, p.y / 1100.0, 0, 4, 77) - 1.0).abs();
+        let wild = around + smoothstep(UNDER, 260.0, d) * 46.0 * (rolling - 0.35) + smoothstep(200.0, 1600.0, d) * 460.0 * ridge.powi(3);
+        low.lerp(wild, smoothstep(UNDER, 150.0, d)).max(0.0)
+    }
 }
 
 pub struct SceneryPlugin;
 
 impl Plugin for SceneryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, land).add_systems(Startup, woods);
+        app.add_systems(Build, (land, woods).run_if(resource_exists::<Flats>));
     }
 }
 
 /// How lush the grass is, 0 dry to 1.
-fn lush(p: Vec2) -> f32 {
+pub fn lush(p: Vec2) -> f32 {
     0.65 * noise(p.x / 90.0, p.y / 90.0, 0, 3) + 0.35 * noise(p.x / 31.0, p.y / 31.0, 0, 4)
 }
 
 /// Farmland away from the circuit: each field its own colour, edges where
 /// a wobbly grid's cells meet. How much of that colour there is, too.
-fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
+pub fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
     const SIDE: f32 = 190.0;
     let q = Vec2::from_angle(0.35).rotate(p) / SIDE;
     let home = q.floor();
@@ -98,19 +164,18 @@ fn field(p: Vec2, from_flat: f32) -> (Vec3, f32) {
 }
 
 /// Where the woods are, 0 to 1.
-fn wood(p: Vec2) -> f32 {
+pub fn wood(p: Vec2) -> f32 {
     fbm(p.x / 230.0 + 4.0, p.y / 230.0, 0, 3, 91)
 }
 
 fn land(
     mut commands: Commands,
-    circuit: Res<Circuit>,
+    flats: Res<Flats>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     ground: Query<(Entity, &Piece)>,
 ) {
-    let flats = Flats::new(&circuit);
     let grass = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(grass_texture())),
         perceptual_roughness: 0.95,
@@ -126,7 +191,7 @@ fn land(
     let (dry, green, dark) = (srgb(0.55, 0.52, 0.33), srgb(0.38, 0.44, 0.22), srgb(0.21, 0.27, 0.15));
     let paved = |i: i32, j: i32| {
         let p = Vec2::new(at(i) + CELL / 2.0, at(j) + CELL / 2.0);
-        p.cmpgt(APRON.0).all() && p.cmplt(APRON.1).all()
+        flats.paved.is_some_and(|(low, high)| p.cmpgt(low).all() && p.cmplt(high).all())
     };
 
     let mut hill_corners = Vec::new();
@@ -142,7 +207,7 @@ fn land(
                     let normal = Vec3::new(height(i - 1, j) - height(i + 1, j), 2.0 * CELL, height(i, j - 1) - height(i, j + 1)).normalize();
                     // Under the woods, and on the far slopes, darker.
                     let shade = smoothstep(0.5, 0.62, wood(p)) * 0.75;
-                    let (crop, much) = field(p, beyond(&flats.0[0], p).min(beyond(&flats.0[1], p)));
+                    let (crop, much) = field(p, flats.out(p));
                     let color = dry.lerp(green, smoothstep(0.25, 0.65, lush(p))).lerp(crop, much).lerp(dark, shade);
                     shape.vertex(Vec3::new(p.x, height(i, j), p.y), normal, color, p);
                 }
@@ -168,24 +233,26 @@ fn land(
             }
         }
     }
+    // Grass everywhere if nothing is paved.
+    let paved = flats.paved.unwrap_or((Vec2::MAX, Vec2::MAX));
     commands.spawn((
         Name::new("Hills"),
         RigidBody::Static,
         Collider::trimesh(hill_corners, hills),
         CollisionLayers::new(Layer::Static, LayerMask::ALL),
-        Meadow { paved: APRON },
+        Meadow { paved },
         Transform::default(),
     ));
     for (entity, piece) in &ground {
-        if matches!(piece, Piece::Ground) {
-            commands.entity(entity).insert(Meadow { paved: APRON });
+        if matches!(piece, Piece::Ground { .. }) {
+            commands.entity(entity).insert(Meadow { paved });
         }
     }
 }
 
 /// Seven metres of grass: blades and clumps around white, for the land's
 /// own colour to tint.
-fn grass_texture() -> Image {
+pub fn grass_texture() -> Image {
     const SIZE: usize = 512;
     textures::tiling(SIZE, true, |x, y| {
         let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
@@ -208,15 +275,16 @@ struct Copse {
 
 fn woods(
     mut commands: Commands,
-    circuit: Res<Circuit>,
+    circuit: Option<Res<Circuit>>,
+    flats: Res<Flats>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let flats = Flats::new(&circuit);
     // How far a point is from the road, coarsely: every 8 m of it.
-    let road: Vec<Vec2> = circuit.samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos.xz()).collect();
-    let taken = crate::roadside::taken(&circuit);
+    let samples = circuit.as_ref().map_or(&[][..], |c| &c.samples[..]);
+    let road: Vec<Vec2> = samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos.xz()).collect();
+    let taken = circuit.as_ref().map_or(Vec::new(), |c| crate::roadside::taken(c));
     let mut chunks: HashMap<(i32, i32), Copse> = HashMap::new();
     let mut plant = |p: Vec2, seed: u32, from_road: f32| {
         let r = |k: i32| hash(k, 2, seed);
@@ -232,7 +300,7 @@ fn woods(
         }
     };
     // Two passes: near the circuit closely, the hills around more loosely.
-    let [_, (low, high)] = flats.0;
+    let (low, high) = flats.middle;
     let low_high = (low, high);
     let mut seed = 1000;
     for (spacing, low, high, inner) in [(11.0, low - 170.0, high + 170.0, None), (30.0, low - 1500.0, high + 900.0, Some((low - 170.0, high + 170.0)))] {
@@ -242,7 +310,7 @@ fn woods(
                 seed += 1;
                 let r = |k: i32| hash(k, 1, seed);
                 let p = low + (Vec2::new(i as f32, j as f32) + Vec2::new(r(0), r(1)) * 0.9) * spacing;
-                if inner.is_some_and(|rect| beyond(&rect, p) == 0.0) || beyond(&APRON, p) < 25.0 {
+                if inner.is_some_and(|rect| beyond(&rect, p) == 0.0) || flats.from_paved(p) < 25.0 {
                     continue;
                 }
                 let density = wood(p);
@@ -251,7 +319,7 @@ fn woods(
                 if !here {
                     continue;
                 }
-                let from_road = road.iter().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min).sqrt();
+                let from_road = if road.is_empty() { flats.out(p) } else { road.iter().map(|q| q.distance_squared(p)).fold(f32::MAX, f32::min).sqrt() };
                 if from_road > WIDTH / 2.0 + 11.0 && taken.iter().all(|(q, r)| q.distance(p) > *r) {
                     plant(p, seed, from_road);
                 }
@@ -264,11 +332,11 @@ fn woods(
         let size = 0.8 + 0.9 * r(0);
         trees::bush(&mut copse.grown, Vec3::new(p.x, flats.height(p) + 0.55 * size, p.y), size, seed);
     };
-    let n = circuit.samples.len();
+    let n = samples.len();
     for i in (0..n).step_by(2) {
         for side in [-1.0f32, 1.0] {
             let seed = 90_000 + 2 * i as u32 + (side > 0.0) as u32;
-            let s = &circuit.samples[i];
+            let s = &samples[i];
             // Clumps: where slow noise along the road says so.
             if noise(i as f32 * 0.045, side * 7.0, 0, 44) < 0.56 || hash(0, 13, seed) > 0.75 {
                 continue;
@@ -285,9 +353,9 @@ fn woods(
         let p = low_high.0 - 420.0 + Vec2::new(r(0), r(1)) * (low_high.1 - low_high.0 + 840.0);
         let straw = srgb(0.80, 0.68, 0.36);
         // Only where the field is stubble, clear of road and paving.
-        let (crop, much) = field(p, beyond(&flats.0[0], p).min(beyond(&flats.0[1], p)));
+        let (crop, much) = field(p, flats.out(p));
         let stubble = much > 0.3 && crop.x > 1.7 * crop.y - 0.05 && crop.x > 0.35;
-        if stubble && road.iter().all(|q| q.distance(p) > 25.0) && beyond(&APRON, p) > 20.0 && wood(p) < 0.5 {
+        if stubble && road.iter().all(|q| q.distance(p) > 25.0) && flats.from_paved(p) > 20.0 && wood(p) < 0.5 {
             let at = Transform::from_xyz(p.x, flats.height(p) + 0.75, p.y).with_rotation(Quat::from_rotation_y(r(2) * TAU) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
             let copse = chunks.entry(((p.x / 110.0).floor() as i32, (p.y / 110.0).floor() as i32)).or_default();
             copse.grown.solid.round(at, 0.8, 0.8, 1.3, 14, straw * (0.8 + 0.3 * r(3)));

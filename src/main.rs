@@ -13,6 +13,7 @@ mod hud;
 mod juice;
 mod landmarks;
 mod letters;
+mod level;
 mod loading;
 mod particles;
 mod race;
@@ -28,6 +29,7 @@ mod sound;
 mod textures;
 mod tour;
 mod track;
+mod tracks;
 mod trees;
 mod tuning;
 mod view;
@@ -42,7 +44,7 @@ use bevy::{
 
 use crate::{
     car::{CarPlugin, CarSpec, PHYSICS_HZ, car_bundle},
-    circuit::{Circuit, CircuitPlugin, LapTimer},
+    circuit::{CircuitPlugin, LapTimer},
     controls::{ControlsPlugin, Player},
 };
 
@@ -55,7 +57,7 @@ impl Plugin for SimPlugin {
         app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
-            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin));
+            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin, level::LevelPlugin));
         // The steps are many and their systems tiny: handing them round
         // between threads costs more than running them in turn.
         fn alone(app: &mut App, label: impl bevy::ecs::schedule::ScheduleLabel) {
@@ -113,7 +115,7 @@ fn main() {
         return;
     }
     if args.first().map(String::as_str) == Some("bench-lap") {
-        bench::laps(&starting_spec(args.get(1).map(String::as_str)));
+        bench::laps(&starting_spec(args.get(1).filter(|a| a.ends_with(".ron")).map(String::as_str)), args.get(1).map(String::as_str));
         return;
     }
     if args.first().map(String::as_str) == Some("bench-steer") {
@@ -137,7 +139,6 @@ fn main() {
         return;
     }
     let spec = starting_spec(args.first().map(String::as_str));
-    let circuit = Circuit::build();
     // On the circuit's grid; `RACING_START=-110,-20` starts somewhere
     // else, here before the jump.
     let start = std::env::var("RACING_START")
@@ -146,7 +147,7 @@ fn main() {
             let (x, z) = s.split_once(',')?;
             Some(Transform::from_xyz(x.trim().parse().ok()?, 0.8, z.trim().parse().ok()?))
         })
-        .unwrap_or(circuit.grid());
+        .unwrap_or(Transform::from_xyz(0.0, 0.8, 0.0));
 
     let mut app = App::new();
     // A slow frame (the laptop's CPU throttles hard) slows the game down
@@ -185,13 +186,9 @@ fn main() {
         tuning::TuningPlugin,
     ))
     .add_plugins((roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
-    .add_systems(Startup, move |mut commands: Commands, circuit: Res<Circuit>| {
-        track::spawn_ground(&mut commands);
-        track::spawn_features(&mut commands);
-        circuit::spawn_circuit(&mut commands, &circuit);
+    .add_systems(Startup, move |mut commands: Commands| {
         commands.spawn((car_bundle(spec.clone(), start), Player, LapTimer::default()));
     })
-    .insert_resource(circuit)
     .add_systems(Update, circuit::switch_ground);
     if let Ok(path) = std::env::var("RACING_SCREENSHOT") {
         // In the game's own seconds, once loaded: a slow machine takes the

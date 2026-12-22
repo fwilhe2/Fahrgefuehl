@@ -129,7 +129,9 @@ const DIAL: f32 = 210.0;
 const MARKS: usize = 46;
 const MAP: f32 = 170.0;
 
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut fonts: ResMut<Assets<Font>>) {
+    // For every text that names no other.
+    let _ = fonts.insert(AssetId::default(), Font::from_bytes(epaint_default_fonts::HACK_REGULAR.to_vec()));
     let digits: Vec<_> = (0..10).map(|d| images.add(letters::image(&d.to_string()))).collect();
     let shadow = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.6) };
     let words = |size: f32, color: Color| (Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color), shadow);

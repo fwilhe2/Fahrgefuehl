@@ -2790,6 +2790,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "bevy_transform_interpolation",
+ "epaint_default_fonts",
  "ron",
  "serde",
 ]

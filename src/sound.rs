@@ -21,6 +21,8 @@ use bevy::{
 use crate::{
     car::{CarSpec, CarState},
     controls::Player,
+    game::{Game, Mode},
+    race::{Phase, Race, Rival},
 };
 
 /// Samples a second.
@@ -232,6 +234,17 @@ pub struct Drive {
     pub thump: f32,
     pub wall_hits: u32,
     pub wall_hit: f32,
+    /// 0 to 1.
+    pub boost: f32,
+    /// The nearest other car: how near, 0 to 1, how far to the right,
+    /// −1 to 1, its revs and throttle.
+    pub near: f32,
+    pub side: f32,
+    pub near_rpm: f32,
+    pub near_throttle: f32,
+    /// Countdown tones so far; the last one of a start is higher.
+    pub beeps: u32,
+    pub go: bool,
     /// From the tuning panel.
     pub pitch: f32,
     pub volume: f32,
@@ -286,6 +299,21 @@ struct CarVoice {
     crunch_filter: Biquad,
     scrape: Glide,
     scrape_filter: Biquad,
+    // Boost: a low rush of air.
+    boost: Glide,
+    rush: [Biquad; 2],
+    // The nearest other car's engine, darker than one's own.
+    near: Glide,
+    side: Glide,
+    near_rpm: Glide,
+    near_fire: Wave,
+    near_pulse: f32,
+    near_tone: Biquad,
+    // The countdown.
+    beeps: u32,
+    beep: f32,
+    beep_wave: Wave,
+    volume: Glide,
 }
 
 impl CarVoice {
@@ -320,6 +348,18 @@ impl CarVoice {
             crunch_filter: Biquad::bandpass(520.0, 1.2),
             scrape: Glide::new(0.0, 0.05),
             scrape_filter: Biquad::bandpass(950.0, 3.0),
+            boost: Glide::new(0.0, 0.12),
+            rush: [Biquad::bandpass(200.0, 1.0), Biquad::lowpass(300.0, 0.7)],
+            near: Glide::new(0.0, 0.15),
+            side: Glide::new(0.0, 0.15),
+            near_rpm: Glide::new(900.0, 0.05),
+            near_fire: Wave::default(),
+            near_pulse: 0.0,
+            near_tone: Biquad::lowpass(300.0, 0.7),
+            beeps: 0,
+            beep: 0.0,
+            beep_wave: Wave::default(),
+            volume: Glide::new(0.0, 0.08),
         }
     }
 
@@ -334,6 +374,16 @@ impl CarVoice {
         self.slide.send(d.slide);
         self.speed.send(d.speed);
         self.scrape.send(if d.scraping { (d.speed / 25.0).min(1.0) } else { 0.0 });
+        self.boost.send(d.boost);
+        self.near.send(d.near);
+        self.side.send(d.side);
+        self.near_rpm.send(d.near_rpm.max(600.0));
+        self.volume.send(d.volume.clamp(0.0, 2.0));
+        self.near_tone.retune(Biquad::lowpass(120.0 + 190.0 * d.near_throttle, 0.7));
+        if d.beeps != self.beeps {
+            self.beeps = d.beeps;
+            self.beep = 1.0;
+        }
         let revs = (self.rpm.now / d.redline.max(1000.0)).clamp(0.0, 1.0);
         let open = self.throttle.now;
         let pitch = d.pitch.max(0.2);
@@ -401,9 +451,24 @@ impl Voice for CarVoice {
         let crunch = self.crunch_filter.run(self.noise.white()) * self.crunch * 1.5;
         let scrape = self.scrape_filter.run(self.noise.white()) * self.scrape.step() * 0.5;
 
-        let volume = self.drive.volume.clamp(0.0, 2.0);
-        let mix = soften(volume * (engine + pop + squeal + wind + road + thump + crunch + scrape));
-        [mix, mix]
+        let air = self.rush[0].run(self.noise.white());
+        let rush = self.rush[1].run(air) * self.boost.step() * 1.3;
+
+        // The other car, on its side.
+        let (phase, _) = self.near_fire.turn(self.near_rpm.step() / 60.0 * 2.0 * pitch * 0.94);
+        let near = self.near.step();
+        // Its edges rounded: from outside, over there, an engine hums.
+        self.near_pulse += ((-phase * 6.0).exp() - 0.166 - self.near_pulse) * 0.06;
+        let other = self.near_tone.run(self.near_pulse) * near * near * 0.6;
+        let side = self.side.step().clamp(-1.0, 1.0) * 0.7;
+
+        // A soft low tone for each number, a fifth higher for go.
+        self.beep *= if self.drive.go { 0.99993 } else { 0.99985 };
+        let beep = self.beep_wave.sine(if self.drive.go { 294.0 } else { 196.0 }) * self.beep * 0.22;
+
+        let volume = self.volume.step();
+        let own = engine + pop + squeal + wind + road + thump + crunch + scrape + rush + beep;
+        [soften(volume * (own + other * (1.0 - side))), soften(volume * (own + other * (1.0 + side)))]
     }
 }
 
@@ -433,8 +498,34 @@ fn start(sound: Res<CarSound>, mut commands: Commands, mut synths: ResMut<Assets
     commands.spawn(AudioPlayer(synths.add(Synth::new(voice))));
 }
 
-fn follow(sound: Res<CarSound>, settings: Res<SoundSettings>, car: Single<(&CarSpec, &CarState), With<Player>>) {
-    let (spec, state) = *car;
+fn follow(
+    sound: Res<CarSound>,
+    settings: Res<SoundSettings>,
+    game: Res<Game>,
+    race: Res<Race>,
+    car: Single<(&CarSpec, &CarState, &GlobalTransform), With<Player>>,
+    others: Query<(&CarState, &GlobalTransform), With<Rival>>,
+    mut beeps: Local<(u32, u32)>,
+) {
+    let (spec, state, transform) = *car;
+    let here = transform.translation();
+    let nearest = others.iter().min_by(|a, b| a.1.translation().distance_squared(here).total_cmp(&b.1.translation().distance_squared(here)));
+    let (near, side, near_rpm, near_throttle) = nearest.map_or((0.0, 0.0, 900.0, 0.0), |(other, at)| {
+        let to = at.translation() - here;
+        ((1.0 - to.length() / 45.0).max(0.0), to.normalize_or_zero().dot(transform.right().as_vec3()), other.rpm, other.throttle)
+    });
+    // A tone each time the countdown reaches a number, and at go.
+    let number = match race.phase {
+        Phase::Countdown(left) if left <= 3.0 => left.ceil() as u32,
+        Phase::Racing if race.clock < 1.0 => 0,
+        _ => 99,
+    };
+    if number != beeps.1 {
+        beeps.1 = number;
+        beeps.0 += (number < 99) as u32;
+    }
+    // Quiet in the menu, silent in a pause.
+    let level = if game.paused { 0.0 } else if game.mode == Mode::Menu { 0.35 } else { 1.0 };
     let slide = state.wheels.iter().map(|w| w.sliding(spec)).fold(0.0, f32::max);
     if let Ok(mut drive) = sound.0.lock() {
         *drive = Drive {
@@ -449,7 +540,14 @@ fn follow(sound: Res<CarSound>, settings: Res<SoundSettings>, car: Single<(&CarS
             wall_hits: state.wall_hits,
             wall_hit: state.wall_hit,
             pitch: settings.pitch,
-            volume: settings.volume,
+            volume: settings.volume * level,
+            boost: state.boosting as i32 as f32,
+            near,
+            side,
+            near_rpm,
+            near_throttle,
+            beeps: beeps.0,
+            go: number == 0,
         };
     }
 }
@@ -506,6 +604,13 @@ mod tests {
             thump: 12.0,
             wall_hits: 1,
             wall_hit: 20.0,
+            boost: 1.0,
+            near: 1.0,
+            side: 1.0,
+            near_rpm: 7000.0,
+            near_throttle: 1.0,
+            beeps: 1,
+            go: true,
             pitch: 1.0,
             volume: 1.0,
         }));
@@ -544,6 +649,52 @@ mod pitch {
             last = l;
         }
         count as f32 / 2.0
+    }
+
+    /// Loudness, and the share of it above `hz`.
+    fn listen(drive: Drive, seconds: f32, hz: f32) -> (f32, f32) {
+        let mut voice = CarVoice::new(Arc::new(Mutex::new(drive)));
+        let mut low = [(); 3].map(|_| Biquad::lowpass(hz, 0.707));
+        let (mut all, mut above) = (0.0, 0.0);
+        let count = (seconds * RATE) as usize;
+        for k in 0..count {
+            let [l, _] = voice.frame();
+            // Once leaves some of the low tones, out of phase; three times
+            // doesn't.
+            let high = low.iter_mut().fold(l, |x, low| x - low.run(x));
+            if k > count / 5 {
+                all += l * l;
+                above += high * high;
+            }
+        }
+        ((all / count as f32).sqrt(), above / all.max(1e-12))
+    }
+
+    /// What came later stays under the engine, and is not shrill.
+    #[test]
+    fn rivals_boost_and_countdown_are_quiet_and_low() {
+        let driving = Drive { rpm: 5000.0, redline: 7600.0, throttle: 1.0, speed: 40.0, pitch: 1.0, volume: 0.6, ..default() };
+        let (own, _) = listen(driving, 1.0, 1500.0);
+        let still = Drive { rpm: 1.0, throttle: 0.0, speed: 0.0, ..driving };
+        let (idle, hiss) = listen(still, 0.6, 1500.0);
+        println!("idle alone: {:.1}% above", hiss * 100.0);
+        for (what, drive) in [
+            ("rival", Drive { near: 1.0, near_rpm: 6500.0, near_throttle: 1.0, ..still }),
+            ("boost", Drive { boost: 1.0, ..still }),
+            ("countdown", Drive { beeps: 1, ..still }),
+            ("go", Drive { beeps: 1, go: true, ..still }),
+        ] {
+            let (loud, shrill) = listen(drive, 0.6, 1500.0);
+            println!("{what}: {loud:.3} against the engine's {own:.3} (idle {idle:.3}), {:.1}% above 1.5 kHz", shrill * 100.0);
+            assert!(loud < 0.8 * own, "{what} is as loud as the engine: {loud} against {own}");
+            assert!(shrill < 0.05, "{what} is shrill: {shrill}");
+        }
+    }
+
+    #[test]
+    fn a_pause_is_silent() {
+        let drive = Drive { rpm: 900.0, redline: 7600.0, near: 1.0, near_rpm: 3000.0, pitch: 1.0, volume: 0.0, ..default() };
+        assert!(listen(drive, 1.0, 1500.0).0 < 1e-4);
     }
 
     #[test]

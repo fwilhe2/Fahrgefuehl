@@ -47,8 +47,10 @@ points: more angle, more speed, and more the longer one lasts; touching a
 wall loses the one you are in. Off the road there is grass, with less grip
 and more drag, and the trees are solid.
 
-Graphics can be set to low, medium or high: about 6, 9 and 11 ms a frame
-on a Radeon 540 at 1280×720, and 10, 14 and 18 ms at 1920×1080. Choices are kept in `saves/settings.ron`.
+Graphics can be set to low, medium or high. Medium takes about 12 to 14 ms
+a frame on a Radeon 540 at 1280×720. On battery or a weak charger that card
+runs at half its speed and everything takes about twice as long: low is
+the setting for that. Choices are kept in `saves/settings.ron`.
 
 ### Build dependencies on Linux
 

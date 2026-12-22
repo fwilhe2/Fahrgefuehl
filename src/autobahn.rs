@@ -758,10 +758,40 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
             things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
         }
-        // The end of all limits: white, struck through in black.
-        if k.rem_euclid(10) == 0 {
+/// The signs about speed for those who drive `way`: at which km, and the
+/// limit, or none any more.
+fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
+    let mut all = Vec::new();
+    let mut edges: Vec<f64> = route::LIMITS.iter().flat_map(|l| [l.0, l.1]).collect();
+    edges.sort_by(f64::total_cmp);
+    for (i, edge) in edges.iter().enumerate() {
+        let after = route::limit(edge + 0.01 * way as f64);
+        if after != route::limit(edge - 0.01 * way as f64) {
+            all.push((*edge, after));
+        }
+        // Again every two kilometres or so, to remind them.
+        if let Some(next) = edges.get(i + 1) {
+            let n = ((next - edge) / 2.0) as i32;
+            for k in 1..=n {
+                let km = edge + (next - edge) * k as f64 / (n + 1) as f64;
+                if let Some(limit) = route::limit(km) {
+                    all.push((km, Some(limit)));
+                }
+            }
+        }
+    }
+    all
+}
+
+        // Limits: where one begins or changes, and now and then in it; and
+        // the end of them all.
+        for (at, sign) in limit_signs(way) {
+            let t = route::at(at * 1000.0);
+            if !(from..from + PIECE).contains(&t) {
+                continue;
+            }
             for u in [way * 18.3, way * 0.01] {
-                let at = facing(from + 90.0, u, if u.abs() < 1.0 { 0.9 } else { 0.0 }, way);
+                let at = facing(t, u, if u.abs() < 1.0 { 0.9 } else { 0.0 }, way);
                 things.cuboid(at * Transform::from_xyz(0.0, 1.5, -0.10), Vec3::new(0.09, 3.6, 0.09), steel);
                 let disc = at * Transform::from_xyz(0.0, 2.7, 0.0).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
                 things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.62, 0.62, 0.04, 32, black);
@@ -784,6 +814,12 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             things.cuboid(facing(t, way * 9.2, 8.2, way), Vec3::new(18.8, 0.5, 0.4), steel);
             let here = route::along(t) / 1000.0;
             for (n, city) in route::next(here, way).into_iter().take(2).enumerate() {
+                if let Some(limit) = sign {
+                    things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.66, 0.66, 0.04, 32, srgb(0.78, 0.04, 0.05));
+                    things.round(disc, 0.50, 0.50, 0.02, 32, white);
+                    things.text(at * Transform::from_xyz(0.0, 2.7, 0.035), &limit.to_string(), if limit > 99 { 0.40 } else { 0.52 }, black);
+                    continue;
+                }
                 let far = (city.km - here).abs().round().max(1.0);
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
@@ -795,6 +831,17 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             }
         }
         // Walls against the noise, by the woods' edge.
+        // The grey box that flashes.
+        for (at, whose) in route::CAMERAS {
+            let t = route::at(at * 1000.0);
+            if whose == way && (from..from + PIECE).contains(&t) {
+                let at = facing(t, way * 17.9, 0.0, way);
+                things.round(at * Transform::from_xyz(0.0, -0.8, 0.0), 0.34, 0.34, 3.4, 16, srgb(0.42, 0.45, 0.47));
+                for y in [1.35, 1.9, 2.35] {
+                    things.round(at * Transform::from_xyz(0.0, y, 0.0), 0.355, 0.355, 0.2, 16, black);
+                }
+            }
+        }
         if ((9..=11).contains(&k.rem_euclid(23)) && way > 0.0 && !route::on_bridge(k)) || (c.town > 0.5 && (k + 2 * (way > 0.0) as i64).rem_euclid(7) < 4 && !route::on_bridge(k) && !route::in_cutting(k)) {
             for n in 0..64 {
                 let t = from + 4.0 * n as f64 + 2.0;
@@ -1281,6 +1328,8 @@ impl Plugin for AutobahnPlugin {
                     .run_if(resource_exists::<Road>),
             )
             .add_systems(FixedPostUpdate, recentre.before(PhysicsSystems::First))
+    /// What the cameras cost so far, €.
+    fines: u32,
             .add_systems(PostUpdate, stream.before(TransformSystems::Propagate))
             .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again).run_if(resource_exists::<Mood>).before(TransformSystems::Propagate).after(stream))
             .add_systems(Update, notes.run_if(resource_exists::<Road>.and_then(resource_exists::<Game>)));
@@ -1420,6 +1469,12 @@ fn populate(
     for (against, most) in [(false, WITH), (true, AGAINST)] {
         let way = if against { -facing } else { facing } as f32;
         for _ in count[against as usize]..most {
+    if let Some(limit) = route::limit(km) {
+        lines.push(format!("limit {limit}"));
+    }
+    if trip.fines > 0 {
+        lines.push(format!("fines {} €", trip.fines));
+    }
             let lane = (trip.random() * 3.2).min(2.9) as usize;
             let lane = if trip.random() < 0.25 { 2 } else { lane };
             let kind = match (lane, trip.random()) {
@@ -1452,7 +1507,11 @@ fn populate(
             let pose = traffic_pose(&road, at, way, LANES[lane], size.y);
             let mut car = commands.spawn((
                 Part,
+    // More of them round the cities, fewer in the heath.
+    let km = route::along(t) / 1000.0;
+    let busy = 0.75 + 0.6 * country(km + 0.8 * facing).town;
                 Traffic { kind, way, t: at, u: LANES[lane], lane, speed: wish, wish, since: 0.0, given: None, wrecked: false, ahead: off > 0.0 },
+        let most = (most as f32 * busy) as usize;
                 RigidBody::Dynamic,
                 Collider::cuboid(size.x, size.y, size.z),
                 Mass(kind.mass()),
@@ -1545,6 +1604,16 @@ fn traffic(
         if !car.wrecked && car.given.is_some_and(|given| given.distance(velocity.0) > 1.2) {
             car.wrecked = true;
             if std::env::var_os("RACING_TRACE").is_some() {
+        for (km, whose) in route::CAMERAS {
+            let limit = route::limit(km).unwrap_or(999);
+            // They take 3 % off.
+            let over = my_speed.abs() * 3.6 * 0.97 - limit as f32;
+            if whose == trip.way && (was - km * 1000.0) * (now - km * 1000.0) < 0.0 && over > 10.0 {
+                let fine = [(16.0, 40), (21.0, 60), (26.0, 100), (31.0, 150), (41.0, 200), (51.0, 320), (61.0, 480), (71.0, 600), (f32::MAX, 700)].iter().find(|f| over < f.0).unwrap().1;
+                trip.fines += fine;
+                banner.say(format!("GEBLITZT!  {:.0} at {limit}:  {fine} €", my_speed.abs() * 3.6), Color::srgb(1.0, 0.25, 0.2), 4.0);
+            }
+        }
                 println!("wreck: {:?} t {:.0} u {:.2} lane {} way {} {:.0} m/s, given {:.1}, is {:.1}, at {:.1}", car.kind, car.t, car.u, car.lane, car.way, car.speed, car.given.unwrap(), velocity.0, pos.0);
             }
             gravity.0 = 1.3;
@@ -1611,6 +1680,7 @@ fn traffic(
                     *near = (gap, o.speed * car.way);
                 }
             }
+    let limit = |t: f64| route::limit(route::along(t) / 1000.0);
             (front, rear)
         };
         let free = |u: f32, before: f32| {
@@ -1645,7 +1715,12 @@ fn traffic(
         // nearer than it can stop.
         let closing = car.speed - front.1;
         let want = 5.0 + (car.speed * 1.1 + car.speed * closing / 7.0).max(0.0);
-        let free_road = 1.0 - (car.speed / car.wish).powi(4);
+        // Most keep to the limit, more or less.
+        let wish = match limit(car.t) {
+            Some(most) => car.wish.min(most as f32 / 3.6 * (0.95 + 0.0045 * car.wish)),
+            None => car.wish,
+        };
+        let free_road = 1.0 - (car.speed / wish).powi(4).min(3.0);
         let push = 1.8 * (free_road - (want / front.0.max(1.0)).powi(2));
         car.speed = (car.speed + push.clamp(-9.0, 1.8) * dt).max(0.0);
         // On the slanted road, `t` goes a little slower than the car.

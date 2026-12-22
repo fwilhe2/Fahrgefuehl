@@ -242,6 +242,27 @@ pub fn wet(t: f64, u: f32) -> bool {
     lake(t, u) > 0.15 || spans().iter().any(|(span, middle)| (t - middle).abs() < span.water + 32.0)
 }
 
+/// Where one may not drive as one likes: from and to, km, and how fast, km/h.
+pub const LIMITS: [(f64, f64, u32); 9] = [
+    (12.6, 14.2, 100),
+    (28.0, 36.4, 120),
+    (32.8, 34.0, 80),
+    (61.0, 63.4, 120),
+    (93.0, 95.0, 100),
+    (134.0, 136.2, 120),
+    (159.0, 168.6, 120),
+    (166.6, 167.8, 80),
+    (196.4, 197.2, 100),
+];
+
+/// The limit at `km`, if there is any: the lowest that holds.
+pub fn limit(km: f64) -> Option<u32> {
+    LIMITS.iter().filter(|(from, to, _)| (*from..*to).contains(&km)).map(|l| l.2).min()
+}
+
+/// Where the speed is measured, km, and in which direction.
+pub const CAMERAS: [(f64, f32); 8] = [(13.9, 1.0), (30.2, 1.0), (35.1, 1.0), (31.0, -1.0), (94.3, 1.0), (135.6, -1.0), (161.2, 1.0), (164.4, -1.0)];
+
 /// How long a piece of road is, m: tunnels begin and end with one.
 pub const PIECE: f64 = 256.0;
 

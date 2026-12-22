@@ -504,7 +504,7 @@ fn follow(
     game: Res<Game>,
     race: Res<Race>,
     car: Single<(&CarSpec, &CarState, &GlobalTransform), With<Player>>,
-    others: Query<(&CarState, &GlobalTransform), With<Rival>>,
+    others: Query<(&CarState, &GlobalTransform), Or<(With<Rival>, With<crate::stadium::Striker>)>>,
     mut beeps: Local<(u32, u32)>,
 ) {
     let (spec, state, transform) = *car;
@@ -725,7 +725,7 @@ mod following {
             .insert_resource(CarSound(shared.clone()))
             .init_resource::<SoundSettings>()
             .init_resource::<Race>()
-            .insert_resource(Game { mode: Mode::Race, paused: false, paint: 0, track: 0, results: false })
+            .insert_resource(Game { mode: Mode::Race, paused: false, paint: 0, track: 0, headline: String::new(), results: false })
             .add_systems(Update, follow);
         let me = app.world_mut().spawn((CarSpec::default(), revving(3000.0), GlobalTransform::default(), Player)).id();
         (app, shared, me)

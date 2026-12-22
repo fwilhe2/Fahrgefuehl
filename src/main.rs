@@ -27,6 +27,7 @@ mod shaders;
 mod shapes;
 mod sky;
 mod sound;
+mod stadium;
 mod stunts;
 mod textures;
 mod tour;
@@ -59,7 +60,7 @@ impl Plugin for SimPlugin {
         app.add_plugins(PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()))
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
-            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin, level::LevelPlugin, stunts::StuntsPlugin, playground::PlaygroundPlugin));
+            .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin, level::LevelPlugin, stunts::StuntsPlugin, playground::PlaygroundPlugin, stadium::StadiumPlugin));
         // The steps are many and their systems tiny: handing them round
         // between threads costs more than running them in turn.
         fn alone(app: &mut App, label: impl bevy::ecs::schedule::ScheduleLabel) {

@@ -27,6 +27,7 @@ pub enum Mode {
     #[default]
     Free,
     Playground,
+    Stadium,
 }
 
 impl Mode {
@@ -36,6 +37,7 @@ impl Mode {
             Mode::Menu => now.unwrap_or(Level::Track(track)),
             Mode::Race | Mode::TimeTrial | Mode::Free => Level::Track(track),
             Mode::Playground => Level::Playground,
+            Mode::Stadium => Level::Stadium,
         }
     }
 }
@@ -47,6 +49,8 @@ pub struct Game {
     pub paint: usize,
     /// The circuit chosen, of [`TRACKS`].
     pub track: usize,
+    /// Over the results, where they are not a race's.
+    pub headline: String,
     /// The race's result is up.
     pub results: bool,
 }
@@ -94,10 +98,11 @@ impl Plugin for GamePlugin {
             Ok("trial") => Mode::TimeTrial,
             Ok("free") => Mode::Free,
             _ if level == Some(Level::Playground) => Mode::Playground,
+            _ if level == Some(Level::Stadium) => Mode::Stadium,
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
-        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, results: false })
+        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, headline: String::new(), results: false })
             .insert_resource(Wanted(Some(first)))
             .init_resource::<Banner>()
             .init_resource::<Menu>()
@@ -183,6 +188,7 @@ enum Item {
     Free,
     Track,
     Playground,
+    Stadium,
     Rivals,
     Laps,
     Paint,
@@ -196,7 +202,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Playground, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
@@ -221,6 +227,7 @@ impl Item {
             Item::Free => "Free drive".into(),
             Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
             Item::Playground => "Playground".into(),
+            Item::Stadium => "Stadium: car football".into(),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Paint => format!("Paint     < {} >", PAINTS[game.paint].0),
@@ -336,6 +343,7 @@ fn choose(
             Item::TimeTrial => wanted.0 = Some(Mode::TimeTrial),
             Item::Free => wanted.0 = Some(Mode::Free),
             Item::Playground => wanted.0 = Some(Mode::Playground),
+            Item::Stadium => wanted.0 = Some(Mode::Stadium),
             Item::Resume => {
                 game.paused = false;
                 clock.unpause();
@@ -419,6 +427,8 @@ fn show(
                             1 => "You win!".into(),
                             place => format!("Finished {place}{}", ["", "st", "nd", "rd"].get(place).unwrap_or(&"th")),
                         }
+                    } else if game.results {
+                        game.headline.clone()
                     } else {
                         "Paused".to_string()
                     };
@@ -451,7 +461,7 @@ fn show(
             }
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
                         Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
-                        Drifting and slipstreaming fill the boost.     F or pad X: jump\n\
+                        Drifting and slipstreaming fill the boost.     F or pad X: jump     V: ball camera (stadium)\n\
                         F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
             root.spawn((
                 text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
@@ -531,7 +541,7 @@ mod tests {
             .init_resource::<Graphics>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
-            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, results: false })
+            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, headline: String::new(), results: false })
             .add_systems(Update, choose);
         app.world_mut().spawn(Window::default());
         app
@@ -547,7 +557,7 @@ mod tests {
 
     #[test]
     fn the_menu_picks_what_it_says() {
-        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free), (6, Mode::Playground)] {
+        for (downs, mode) in [(0, Mode::Race), (1, Mode::TimeTrial), (2, Mode::Free), (6, Mode::Stadium), (7, Mode::Playground)] {
             let mut app = app(Mode::Menu);
             for _ in 0..downs {
                 press(&mut app, KeyCode::ArrowDown);

@@ -86,6 +86,10 @@ struct MapImage;
 #[derive(Resource)]
 pub struct Chart(pub Vec2, pub Vec2);
 
+/// Shown on the map, in this colour, besides the cars.
+#[derive(Component)]
+pub struct OnMap(pub Color);
+
 /// Lines for the panel top right, where no laps are timed.
 #[derive(Resource, Default)]
 pub struct Notes(pub Vec<String>);
@@ -102,6 +106,7 @@ fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>
             let image = map_image(circuit, &chart);
             (Some(chart), Some(image))
         }
+        (None, Level::Stadium) => (Some(Chart(-crate::stadium::HALF, crate::stadium::HALF)), Some(crate::stadium::map_image())),
         _ => (None, None),
     };
     panel.display = if chart.is_some() { Display::Flex } else { Display::None };
@@ -440,12 +445,20 @@ fn middle(
 fn map(
     mut commands: Commands,
     chart: Res<Chart>,
+    others: Query<(Entity, &Transform, &OnMap), Without<CarState>>,
     panel: Single<Entity, With<MapPanel>>,
     cars: Query<(Entity, &Transform, Option<&Livery>, Has<Player>, Has<Ghost>), With<CarState>>,
     mut dots: Query<(Entity, &Dot, &mut Node, &mut BackgroundColor)>,
 ) {
     let mut seen = Vec::new();
     for (entity, Dot(car), mut node, mut color) in &mut dots {
+        if let Ok((_, transform, shown)) = others.get(*car) {
+            seen.push(*car);
+            let at = on_map(&chart, transform.translation.xz()).clamp(Vec2::ZERO, Vec2::ONE) * MAP - 6.0;
+            (node.left, node.top) = (px(at.x), px(at.y));
+            color.set_if_neq(BackgroundColor(shown.0));
+            continue;
+        }
         let Ok((_, transform, livery, you, _)) = cars.get(*car) else {
             commands.entity(entity).despawn();
             continue;
@@ -461,7 +474,8 @@ fn map(
             color.set_if_neq(BackgroundColor(Color::srgb(c.red + lift, c.green + lift, c.blue + lift)));
         }
     }
-    for (car, _, _, you, ghost) in &cars {
+    let others = others.iter().map(|(e, ..)| (e, false, false));
+    for (car, you, ghost) in cars.iter().map(|(e, _, _, you, ghost)| (e, you, ghost)).chain(others) {
         if seen.contains(&car) {
             continue;
         }

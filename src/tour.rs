@@ -180,6 +180,7 @@ impl Plugin for KeysPlugin {
                 "KeyQ" => KeyCode::KeyQ,
                 "KeyB" => KeyCode::KeyB,
                 "KeyF" => KeyCode::KeyF,
+                "KeyV" => KeyCode::KeyV,
                 _ => {
                     eprintln!("RACING_KEYS: no key {name}");
                     return None;

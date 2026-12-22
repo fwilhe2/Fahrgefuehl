@@ -108,3 +108,18 @@ pub fn image(text: &str) -> Image {
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     )
 }
+
+/// A square picture for the HUD, its colour a function of the place in it,
+/// 0 to 1 each way.
+pub fn picture(size: u32, pixel: impl Fn(Vec2) -> [f32; 4]) -> Image {
+    let data = (0..size * size)
+        .flat_map(|i| pixel((Vec2::new((i % size) as f32, (i / size) as f32) + 0.5) / size as f32).map(|v| (v * 255.0) as u8))
+        .collect();
+    Image::new(
+        bevy::render::render_resource::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        data,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}

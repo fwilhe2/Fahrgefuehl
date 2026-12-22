@@ -122,6 +122,27 @@ impl Particles {
         Vec3::new(self.random(), self.random(), self.random()) * 2.0 - 1.0
     }
 
+    /// A burst of coloured sparks: a goal.
+    pub fn burst(&mut self, at: Vec3, color: Vec3) {
+        for _ in 0..260 {
+            let (j, r) = (self.jitter(), self.random());
+            self.add(Particle {
+                at,
+                velocity: j.normalize_or(Vec3::Y) * (8.0 + 34.0 * r) + Vec3::Y * 8.0,
+                age: 0.0,
+                life: 0.7 + 1.3 * r,
+                size: (0.34, 0.06),
+                color: color * 6.0,
+                alpha: 1.0,
+                drag: 1.1,
+                fall: 9.8,
+                glows: true,
+                streak: 0.03,
+                turn: 0.0,
+            });
+        }
+    }
+
     fn add(&mut self, p: Particle) {
         if self.all.len() < MOST {
             self.all.push(p);

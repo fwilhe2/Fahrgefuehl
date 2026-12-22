@@ -13,6 +13,7 @@ use crate::{
     controls::Player,
     game::{Game, Mode},
     race::{COUNTDOWN, Phase, Race},
+    stadium::Ball,
 };
 
 pub struct ViewPlugin;
@@ -47,6 +48,8 @@ pub struct ViewSettings {
     pub shake: f32,
     /// How much braking and cornering move the camera (0 = not at all).
     pub push: f32,
+    /// Where there is a ball, look at it.
+    pub ball: bool,
     /// Motion blur: the share of a frame the shutter is open (0 = off).
     pub motion_blur: f32,
 }
@@ -65,6 +68,7 @@ impl Default for ViewSettings {
             vertical_follow: 12.0,
             shake: 1.0,
             push: 1.0,
+            ball: true,
             motion_blur: 0.5,
         }
     }
@@ -108,9 +112,12 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn toggles(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<ViewSettings>) {
+fn toggles(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut settings: ResMut<ViewSettings>) {
     if keys.just_pressed(KeyCode::KeyG) {
         settings.gizmos = !settings.gizmos;
+    }
+    if keys.just_pressed(KeyCode::KeyV) || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadUp)) {
+        settings.ball = !settings.ball;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         settings.camera = match settings.camera {
@@ -135,7 +142,7 @@ pub fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
     car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Chase, Option<&mut MotionBlur>), Without<Player>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Chase, Option<&mut MotionBlur>), (Without<Player>, Without<Ball>)>,
     shake: Res<Shake>,
     real: Res<Time<Real>>,
     game: Res<Game>,
@@ -143,6 +150,7 @@ pub fn chase(
     mut kick: Local<f32>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
+    balls: Query<&Transform, (With<Ball>, Without<Player>, Without<Chase>)>,
     fixed: Local<Fixed>,
 ) {
     let dt = time.delta_secs();
@@ -159,7 +167,15 @@ pub fn chase(
     let heading = (-forward.x).atan2(-forward.z);
     // Look partly along the direction of travel, so a drift shows the car
     // sideways in the frame instead of swinging the world round.
-    let target = heading - state.body_slip * settings.drift_look;
+    let mut target = heading - state.body_slip * settings.drift_look;
+    let ball = balls.iter().next().map(|b| b.translation).filter(|b| settings.ball && b.y > -5.0);
+    let mut swing = settings.swing;
+    if let Some(ball) = ball {
+        let to = ball - car_tf.translation;
+        swing = 9.0;
+        // Right over the car it is nowhere: stay as it was.
+        target = if to.with_y(0.0).length() > 4.0 { (-to.x).atan2(-to.z) } else { chase.yaw };
+    }
     if !chase.ready {
         chase.yaw = heading;
         chase.y = car_tf.translation.y;
@@ -171,7 +187,7 @@ pub fn chase(
     } else if delta < -std::f32::consts::PI {
         delta += std::f32::consts::TAU;
     }
-    chase.yaw += delta * (1.0 - (-settings.swing * dt).exp());
+    chase.yaw += delta * (1.0 - (-swing * dt).exp());
     // Distance grows with speed, a little behind it, so acceleration pulls away from the camera.
     chase.speed += (state.speed.abs() - chase.speed) * (1.0 - (-2.0 * dt).exp());
 
@@ -209,7 +225,9 @@ pub fn chase(
             let follow = Vec3::new(car_pos.x, chase.y, car_pos.z);
             let eye = follow - dir * distance + Vec3::Y * settings.height * far;
             cam_tf.translation = eye;
-            cam_tf.look_at(follow + Vec3::Y * 0.8 + dir * 2.5, Vec3::Y);
+            // A ball up in the air lifts the view.
+            let lift = ball.map_or(0.0, |b| ((b.y - car_pos.y - 2.0) * 0.16).clamp(0.0, 1.8));
+            cam_tf.look_at(follow + Vec3::Y * (0.8 + lift) + dir * 2.5, Vec3::Y);
             cam_tf.rotate_local_z(-(0.9 * push.y).to_radians());
         }
         CameraMode::Hood => {

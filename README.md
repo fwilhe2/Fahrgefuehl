@@ -41,8 +41,14 @@ The menu offers:
   walls curve up from the pitch and can be driven on.
 - **Playground**: a kicker over a row of buses, a ski-jump, a loop, a
   half-pipe, bowling, dominoes, bricks, barrels, wrecking balls.
-- **Autobahn**: endless, with traffic, trucks, signs and no speed limit
-  most of the way. It counts what you overtake, and how closely.
+- **Autobahn**: from Flensburg to Konstanz through a Germany at a fifth of
+  its size: 203 km, about an hour. Marsh and brick in the north, heath,
+  the hills in the middle, vineyards, the Black Forest, and in the end the
+  lake and the Alps; valley bridges, tunnels, castles on the way. The signs
+  count the kilometres you really drive, and the map shows where you are.
+  No limit most of the way, but there is one in the cities, and cameras.
+  Left and right in the menu choose the city to start from, or go on from
+  where you stopped; from Konstanz it goes north.
 
 In the stadium and the playground the car can jump, and dash in the air.
 
@@ -176,10 +182,14 @@ Positions are 32-bit floats, exact to a millimetre up to about 8 km from the
 origin; the land round a circuit is 7 km square. So a circuit fits as it
 is, up to some 10 km of road.
 
-The autobahn (`src/autobahn.rs`) has no end: its course is a formula, pieces
-of 256 m are worked out in the background ahead of the car and dropped
-behind it, and the world is moved back to the origin every few kilometres,
-with the whole journey counted in 64 bits.
+The autobahn (`src/autobahn.rs`) is as long as one likes: its course is a
+formula, pieces of 256 m are worked out in the background ahead of the car
+and dropped behind it, and the world is moved back to the origin every few
+kilometres, with the whole journey counted in 64 bits. `src/route.rs` has
+the course and what is at which kilometre (cities, bridges, tunnels, speed
+limits, cameras), `src/country.rs` what the land looks like in each of the
+thirteen regions, `src/sights.rs` what stands out in it. One kilometre in
+the game stands for five.
 
 ## Checks without a window
 
@@ -189,7 +199,8 @@ RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0
 
 Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
-a picture of each and prints what it costs the GPU. `RACING_MODE=race`
+a picture of each and prints what it costs the GPU. `RACING_KM=94`
+starts that far down the autobahn. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
 circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`

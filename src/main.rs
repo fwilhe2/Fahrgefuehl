@@ -54,6 +54,18 @@ impl Plugin for SimPlugin {
             .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
             .insert_resource(SubstepCount(2))
             .add_plugins((CarPlugin, CircuitPlugin, race::RacePlugin));
+        // The steps are many and their systems tiny: handing them round
+        // between threads costs more than running them in turn.
+        fn alone(app: &mut App, label: impl bevy::ecs::schedule::ScheduleLabel) {
+            app.edit_schedule(label, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            });
+        }
+        alone(app, FixedFirst);
+        alone(app, FixedPreUpdate);
+        alone(app, FixedUpdate);
+        alone(app, FixedPostUpdate);
+        alone(app, FixedLast);
     }
 }
 
@@ -80,6 +92,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("bench-cost") {
         bench::cost(starting_spec(args.get(1).map(String::as_str)));
+        return;
+    }
+    if args.first().map(String::as_str) == Some("bench-race-cost") {
+        bench::race_cost(&starting_spec(args.get(1).map(String::as_str)));
         return;
     }
     if args.first().map(String::as_str) == Some("bench-jump") {

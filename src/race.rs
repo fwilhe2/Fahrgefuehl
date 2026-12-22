@@ -127,7 +127,7 @@ impl Plugin for RacePlugin {
 fn grid(circuit: &Circuit, slot: usize) -> Transform {
     let metres = -12.6 - 8.0 * slot as f32;
     let mut pose = circuit.along(metres);
-    let u = if slot % 2 == 0 { -3.0 } else { 3.0 };
+    let u = if slot.is_multiple_of(2) { -3.0 } else { 3.0 };
     pose.translation = circuit.at_line(metres).across(u, 0.66);
     pose
 }

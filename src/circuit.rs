@@ -500,7 +500,7 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
     // back toward the line as well.
     let sample = &circuit.samples[i];
     let off = (pos - sample.pos).dot(sample.right) - line(i);
-    wheel += (-1.0 * off / (speed + 5.0)).atan();
+    wheel += (-off / (speed + 5.0)).atan();
     // The stick asks for a yaw rate: the arc's, as a share of the most.
     let yaw = speed * wheel.tan() / spec.wheelbase;
     let steer = (yaw / spec.max_yaw(speed).max(0.01)).clamp(-1.0, 1.0);

@@ -403,7 +403,7 @@ impl CarVoice {
 
 impl Voice for CarVoice {
     fn frame(&mut self) -> [f32; 2] {
-        if self.count % 256 == 0 {
+        if self.count.is_multiple_of(256) {
             self.update();
         }
         self.count = self.count.wrapping_add(1);

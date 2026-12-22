@@ -305,7 +305,7 @@ impl CarSpec {
     pub fn mount(&self, i: usize) -> Vec3 {
         let to_front = self.wheelbase * (1.0 - self.weight_front);
         let to_rear = self.wheelbase * self.weight_front;
-        let x = if i % 2 == 0 { -0.5 } else { 0.5 } * self.track_width;
+        let x = if i.is_multiple_of(2) { -0.5 } else { 0.5 } * self.track_width;
         let z = if i < 2 { -to_front } else { to_rear };
         Vec3::new(x, -self.hub_drop, z)
     }

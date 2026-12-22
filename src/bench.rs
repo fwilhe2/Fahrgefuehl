@@ -773,3 +773,26 @@ pub fn race(spec: &CarSpec) {
         println!("    places gained {passes}, wall touches {walls}, resets {resets}, steps two cars overlapped {touches}, {cost:.2} ms a step");
     }
 }
+
+/// What the physics of a race costs, with and without the rest of the
+/// ground: the same 20 s each time.
+pub fn race_cost(spec: &CarSpec) {
+    println!("\nsix cars for 20 s:");
+    for (what, features) in [("circuit only", false), ("with the proving ground", true)] {
+        let circuit = Circuit::build();
+        let grid = circuit.grid();
+        let mut sim = Sim::with(spec, 0.0, grid, features, Some(circuit));
+        sim.app.world_mut().entity_mut(sim.car).insert(crate::controls::Player);
+        race::start(sim.app.world_mut());
+        while sim.t < 5.0 {
+            sim.step(CarInput::default());
+        }
+        let clock = std::time::Instant::now();
+        let mut steps = 0;
+        while sim.t < 25.0 {
+            sim.step(CarInput { throttle: 0.5, ..default() });
+            steps += 1;
+        }
+        println!("  {what:<26} {:.2} ms a step", clock.elapsed().as_secs_f32() * 1000.0 / steps as f32);
+    }
+}

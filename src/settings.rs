@@ -5,7 +5,7 @@ use bevy::{
     anti_alias::smaa::Smaa,
     camera::Hdr,
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
-    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap},
+    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, ShadowFilteringMethod},
     post_process::{bloom::Bloom, motion_blur::MotionBlur},
     prelude::*,
     window::{MonitorSelection, WindowMode},
@@ -19,8 +19,8 @@ const FILE: &str = "saves/settings.ron";
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Quality {
     Low,
-    Medium,
     #[default]
+    Medium,
     High,
 }
 
@@ -144,6 +144,7 @@ fn apply(
     for camera in &cameras {
         let mut camera = commands.entity(camera);
         camera.insert((Hdr, if quality == Quality::High { Msaa::Sample4 } else { Msaa::Off }));
+        camera.insert(if quality == Quality::High { ShadowFilteringMethod::Gaussian } else { ShadowFilteringMethod::Hardware2x2 });
         if quality == Quality::Medium {
             camera.insert(Smaa::default());
         } else {

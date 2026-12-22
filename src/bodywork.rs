@@ -11,7 +11,9 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     car::{CarSpec, CarState},
+    controls::Player,
     shapes::{Shape, srgb},
+    sky::Mood,
     textures,
 };
 
@@ -54,8 +56,40 @@ pub struct BodyworkPlugin;
 
 impl Plugin for BodyworkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_cars, brake_lamps, underneath))
+        app.add_systems(Update, (dress_cars, brake_lamps, underneath, headlights))
             .add_systems(PostUpdate, place_wheels.before(TransformSystems::Propagate));
+    }
+}
+
+/// The beams on the road ahead of the player's car, when it is not day.
+#[derive(Component)]
+struct Beam;
+
+fn headlights(
+    mut commands: Commands,
+    mood: Res<Mood>,
+    cars: Query<Entity, With<Player>>,
+    mut beams: Query<(&ChildOf, &mut SpotLight), With<Beam>>,
+) {
+    let lumens = match *mood {
+        Mood::Afternoon => 0.0,
+        Mood::Sunset => 9_000_000.0,
+        Mood::Rain => 5_000_000.0,
+    };
+    for (_, mut light) in &mut beams {
+        if light.intensity != lumens {
+            light.intensity = lumens;
+        }
+    }
+    for car in &cars {
+        if beams.iter().any(|(parent, _)| parent.0 == car) {
+            continue;
+        }
+        for side in [-1.0f32, 1.0] {
+            let at = Transform::from_xyz(side * 0.66, 0.05, -2.25).looking_to(Vec3::new(side * 0.05, -0.042, -1.0), Vec3::Y);
+            let light = SpotLight { color: Color::srgb(1.0, 0.96, 0.88), intensity: lumens, range: 60.0, outer_angle: 0.24, inner_angle: 0.0, shadow_maps_enabled: false, ..default() };
+            commands.spawn((Beam, light, at, ChildOf(car)));
+        }
     }
 }
 

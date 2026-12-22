@@ -132,8 +132,13 @@ fn main() {
     let mut clock = Time::<Virtual>::default();
     clock.set_max_delta(std::time::Duration::from_millis(50));
     app.insert_resource(clock);
+    // `RACING_SIZE=1920x1080`: another window size.
+    let size = std::env::var("RACING_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))))
+        .unwrap_or((1280, 720));
     let mut plugins = DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window { title: "Fahrgefühl".into(), ..default() }),
+        primary_window: Some(Window { title: "Fahrgefühl".into(), resolution: size.into(), ..default() }),
         ..default()
     });
     if !sound::wanted() {

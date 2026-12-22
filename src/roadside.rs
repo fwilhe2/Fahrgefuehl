@@ -326,7 +326,7 @@ fn asphalt_texture() -> Image {
     textures::tiling(SIZE, true, |x, y| {
         let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
         let stone = hash(x as i32 / 2, y as i32 / 2, 33);
-        let bright = if stone > 0.93 { 0.10 } else { 0.0 };
+        let bright = if stone > 0.94 { 0.055 } else { 0.0 };
         let patch = fbm(u * 6.0, v * 6.0, 6, 4, 34) - 0.5;
         // Fine cracks: where noise crosses its middle.
         let vein = (fbm(u * 5.0, v * 5.0, 5, 5, 35) - 0.5).abs();

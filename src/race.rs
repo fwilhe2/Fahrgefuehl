@@ -90,7 +90,7 @@ pub struct Racer {
 }
 
 /// A computer driver.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, Default)]
 pub struct Rival {
     /// Against the others, around 1.
     talent: f32,

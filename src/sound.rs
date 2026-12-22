@@ -706,3 +706,58 @@ mod pitch {
         }
     }
 }
+
+/// What the game tells the voice, checked without any audio device.
+#[cfg(test)]
+mod following {
+    use super::*;
+
+    fn revving(rpm: f32) -> CarState {
+        let mut state = CarState::default();
+        state.rpm = rpm;
+        state
+    }
+
+    fn app() -> (App, Arc<Mutex<Drive>>, Entity) {
+        let shared = Arc::new(Mutex::new(Drive::default()));
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(CarSound(shared.clone()))
+            .init_resource::<SoundSettings>()
+            .init_resource::<Race>()
+            .insert_resource(Game { mode: Mode::Race, paused: false, paint: 0, results: false })
+            .add_systems(Update, follow);
+        let me = app.world_mut().spawn((CarSpec::default(), revving(3000.0), GlobalTransform::default(), Player)).id();
+        (app, shared, me)
+    }
+
+    #[test]
+    fn it_works_alone_and_hears_the_nearest_rival_on_its_side() {
+        let (mut app, shared, _) = app();
+        app.update();
+        let alone = *shared.lock().unwrap();
+        assert!(alone.rpm == 3000.0 && alone.near == 0.0 && alone.volume > 0.0);
+        for (x, rpm) in [(30.0, 5000.0), (-8.0, 6000.0)] {
+            app.world_mut().spawn((revving(rpm), GlobalTransform::from_xyz(x, 0.0, 0.0), Rival::default()));
+        }
+        app.update();
+        let heard = *shared.lock().unwrap();
+        assert!(heard.near > 0.7 && heard.side < -0.9 && heard.near_rpm == 6000.0, "{heard:?}");
+    }
+
+    #[test]
+    fn it_counts_down_and_is_silent_in_a_pause() {
+        let (mut app, shared, _) = app();
+        for left in [3.6, 2.9, 2.5, 1.9, 0.9] {
+            app.world_mut().resource_mut::<Race>().phase = Phase::Countdown(left);
+            app.update();
+        }
+        app.world_mut().resource_mut::<Race>().phase = Phase::Racing;
+        app.update();
+        let now = *shared.lock().unwrap();
+        assert!(now.beeps == 4 && now.go, "three numbers and go: {now:?}");
+        app.world_mut().resource_mut::<Game>().paused = true;
+        app.update();
+        assert_eq!(shared.lock().unwrap().volume, 0.0);
+    }
+}

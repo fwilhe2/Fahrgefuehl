@@ -200,6 +200,10 @@ Lighting: a sun, shadows and a sky. That's all.
 
 M0–M3 are the actual experiment. M4–M5 tell us whether it's fun.
 
+All six are built. Beyond the plan, there is now a game around it: races
+against five rivals, time trials with a ghost, boost and drift points, a
+menu, and a world to drive in (see `README.md`).
+
 **Concrete feel targets** to check against (adjust once we've driven it):
 0–100 km/h in about 4–5 s; top speed about 260 km/h; a 90° corner at
 100 km/h takes no braking with grip tyres; letting go of the stick in a

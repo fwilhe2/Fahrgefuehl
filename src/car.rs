@@ -943,8 +943,9 @@ fn wall_glance(entity: Entity, collisions: &Collisions, bodies: &Query<&RigidBod
         }
         for manifold in &pair.manifolds {
             let n = manifold.normal * sign;
-            // Steep enough to be a wall, not the ground or a ramp.
-            if n.y.abs() < 0.6 {
+            // Steep enough to be a wall, not the ground or a ramp, nor a
+            // curved wall the car is driving up.
+            if n.y.abs() < 0.6 && n.dot(forces.rotation() * Vec3::Y).abs() < 0.6 {
                 out += n;
             }
         }

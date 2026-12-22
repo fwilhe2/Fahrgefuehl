@@ -1531,12 +1531,14 @@ fn traffic(
         t: f64,
         /// Right of the middle, seen the road's way.
         u: f32,
+        /// The lane it is changing to, seen the same.
+        to: f32,
         /// Along the road's way.
         speed: f32,
         half: f32,
     }
     let mut seen: Vec<Seen> = Vec::with_capacity(WITH + AGAINST + 1);
-    seen.push(Seen { entity: None, t: my_t, u: my_u, speed: my_speed, half: 2.2 });
+    seen.push(Seen { entity: None, t: my_t, u: my_u, to: my_u, speed: my_speed, half: 2.2 });
     let mut draft = 0.0f32;
     for (entity, mut car, pos, _, velocity, _, mut gravity) in &mut others {
         // Something took it off its course: from now on it only slides.
@@ -1563,7 +1565,7 @@ fn traffic(
             car.speed = velocity.0.dot(forward(t).as_vec3()) * car.way;
         }
         let half = car.kind.size().z / 2.0;
-        seen.push(Seen { entity: Some(entity), t: car.t, u: car.u * car.way, speed: car.speed * car.way, half });
+        seen.push(Seen { entity: Some(entity), t: car.t, u: car.u * car.way, to: if car.wrecked { car.u } else { LANES[car.lane] } * car.way, speed: car.speed * car.way, half });
         // Behind something big the air is thinner.
         let back = ((car.t - my_t) as f32 * car.way - half - 2.2).max(0.0);
         if my_speed * car.way > 20.0 && (car.t - my_t) as f32 * car.way > 0.0 && (car.u * car.way - my_u).abs() < 1.7 {
@@ -1574,7 +1576,7 @@ fn traffic(
     let state = &mut player.2;
     state.draft += (draft - state.draft) * 0.03;
 
-    for (entity, mut car, pos, mut rotation, mut velocity, mut spin, _) in &mut others {
+    for (n, (entity, mut car, pos, mut rotation, mut velocity, mut spin, _)) in others.iter_mut().enumerate() {
         // Passed, and how closely?
         let ahead = (car.t - my_t) as f32 * my_speed.signum() > 0.0;
         if car.ahead && !ahead && !car.wrecked && my_speed.abs() > 5.0 {
@@ -1601,7 +1603,7 @@ fn traffic(
         // fast those are.
         let around = |u: f32| {
             let (mut front, mut rear) = ((f32::MAX, 0.0f32), (f32::MAX, 0.0f32));
-            for o in seen.iter().filter(|o| o.entity != Some(entity) && (o.u * car.way - u).abs() < 2.2) {
+            for o in seen.iter().filter(|o| o.entity != Some(entity) && ((o.u * car.way - u).abs() < 2.2 || (o.to * car.way - u).abs() < 2.2)) {
                 let off = (o.t - car.t) as f32 * car.way;
                 let gap = off.abs() - half - o.half;
                 let near = if off > 0.0 { &mut front } else { &mut rear };
@@ -1635,6 +1637,8 @@ fn traffic(
                 car.since = 0.0;
             }
         }
+        // For those who decide after it. The first seen is the player.
+        seen[n + 1].to = LANES[car.lane] * car.way;
         let step = 1.5 * dt;
         car.u += (LANES[car.lane] - car.u).clamp(-step, step);
         // The intelligent driver model: up to the speed it wants, never

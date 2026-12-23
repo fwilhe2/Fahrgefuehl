@@ -1,4 +1,5 @@
-//! Changes to Bevy's own shaders, made to their source as they load.
+//! Changes to Bevy's own shaders, made to their source as they load. They
+//! are in `changes.wesl`.
 //!
 //! Bevy lights every surface with code for all the kinds of light there are:
 //! point, spot and area lights, decals, reflection probes. This game has a
@@ -15,60 +16,32 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*, shader::Shade
 #[derive(Resource, Default)]
 pub struct Patched(pub Option<bool>);
 
-struct Change {
-    path: &'static str,
-    from: &'static str,
-    to: &'static str,
+/// The changes; `RACING_SHADERS=file` takes them from there instead, to try
+/// others without building.
+const CHANGES: &str = include_str!("changes.wesl");
+
+struct Change<'a> {
+    path: &'a str,
+    from: &'a str,
+    to: &'a str,
 }
 
-const CHANGES: &[Change] = &[
-    // No lists of lights, probes and decals to go through: empty ranges the
-    // compiler can see are empty. The headlights, the first two lights there
-    // are, by themselves: only what they light, no shine.
-    Change {
-        path: "embedded://bevy_pbr/render/pbr_functions.wesl",
-        from: "var clusterable_object_index_ranges =
-        clustering::unpack_clusterable_object_index_ranges(cluster_index);",
-        to: "var clusterable_object_index_ranges =
-        clustering::ClusterableObjectIndexRanges(0u, 0u, 0u, 0u, 0u, 0u, 0u);
-    for (var i = 0u; i < 2u; i = i + 1u) {
-        let lamp = view_bindings::clustered_lights.data[i];
-        let away = lamp.position_radius.xyz - in.world_position.xyz;
-        let square = max(dot(away, away), 0.01);
-        let toward = away * inverseSqrt(square);
-        var beam = vec3<f32>(lamp.light_custom_data.x, 0.0, lamp.light_custom_data.y);
-        beam.y = sqrt(max(0.0, 1.0 - dot(beam, beam)));
-        if (lamp.flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-            beam.y = -beam.y;
-        }
-        let cone = saturate(dot(-beam, toward) * lamp.light_custom_data.z + lamp.light_custom_data.w);
-        let reach = square * lamp.color_inverse_square_range.w;
-        let fade = saturate(1.0 - reach * reach);
-        direct_light += diffuse_color * lamp.color_inverse_square_range.rgb
-            * (cone * cone * fade * fade / square * saturate(dot(in.N, toward)) * 0.31831);
-    }",
-    },
-    // Soft shadow edges, in the place of the Gaussian filter: a tent three
-    // texels wide out of four samples instead of nine, each of which the
-    // hardware already mixes from four texels.
-    Change {
-        path: "embedded://bevy_pbr/render/shadow_sampling.wesl",
-        from: "return sample_shadow_map_castano_thirteen(light_local, depth, array_index);",
-        to: "
-    let size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
-    let at = light_local * size;
-    let corner = floor(at + 0.5);
-    let f = at + 0.5 - corner;
-    let near = 3.0 - 2.0 * f;
-    let far = 1.0 + 2.0 * f;
-    let low = (corner - 0.5 + (2.0 - f) / near - 1.0) / size;
-    let high = (corner - 0.5 + f / far + 1.0) / size;
-    return (near.x * near.y * sample_shadow_map_hardware(low, depth, array_index)
-        + far.x * near.y * sample_shadow_map_hardware(vec2<f32>(high.x, low.y), depth, array_index)
-        + near.x * far.y * sample_shadow_map_hardware(vec2<f32>(low.x, high.y), depth, array_index)
-        + far.x * far.y * sample_shadow_map_hardware(high, depth, array_index)) / 16.0;",
-    },
-];
+fn changes(text: &str) -> Vec<Change<'_>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\n@@ ") {
+        let piece = &rest[start + 4..];
+        let parts = piece.split_once('\n').and_then(|(path, piece)| {
+            let (from, piece) = piece.split_once("\n====\n")?;
+            let (to, piece) = piece.split_once("\n@@\n")?;
+            Some((Change { path, from, to }, piece))
+        });
+        let Some((change, after)) = parts else { break };
+        found.push(change);
+        rest = after;
+    }
+    found
+}
 
 pub struct ShadersPlugin;
 
@@ -85,24 +58,38 @@ fn patch(mut patched: ResMut<Patched>, server: Res<AssetServer>, mut shaders: Re
     if patched.0.is_some() {
         return;
     }
-    let mut ready = Vec::new();
-    for change in CHANGES {
-        let Some(handle) = server.get_handle::<Shader>(change.path) else { return };
-        let Some(shader) = shaders.get(&handle) else { return };
-        let source = shader.source.as_str();
-        let found = source.contains(change.from);
-        ready.push((handle.id(), change.path, found.then(|| source.replace(change.from, change.to))));
-    }
-    for (id, path, source) in &mut ready {
-        match source.take() {
-            Some(source) => {
-                let _ = shaders.insert(*id, Shader::from_wesl(source, *path));
-            }
-            None => {
-                warn!("{path} is not the version our changes are for: it stays as it is");
-                patched.0 = Some(false);
-            }
+    let own = std::env::var("RACING_SHADERS").ok().and_then(|p| std::fs::read_to_string(p).ok());
+    // A shader may be changed in several places.
+    let mut ready: Vec<(AssetId<Shader>, &str, Option<String>)> = Vec::new();
+    for change in changes(own.as_deref().unwrap_or(CHANGES)) {
+        let Some(handle) = server.get_handle::<Shader>(change.path.to_string()) else { return };
+        if !ready.iter().any(|r| r.1 == change.path) {
+            let Some(shader) = shaders.get(&handle) else { return };
+            ready.push((handle.id(), change.path, Some(shader.source.as_str().to_string())));
         }
+        let Some((_, path, source)) = ready.iter_mut().find(|r| r.1 == change.path) else { return };
+        if !source.as_ref().is_some_and(|s| s.contains(change.from)) {
+            warn!("{path} is not the version our changes are for: {:?}", change.from.lines().next());
+        }
+        *source = source.take().filter(|s| s.contains(change.from)).map(|s| s.replace(change.from, change.to));
     }
-    patched.0.get_or_insert(true);
+    patched.0 = Some(ready.iter().all(|r| r.2.is_some()));
+    if patched.0 == Some(false) {
+        return;
+    }
+    for (id, path, source) in ready {
+        let _ = shaders.insert(id, Shader::from_wesl(source.unwrap_or_default(), path));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_changes_are_read() {
+        let found = changes(CHANGES);
+        assert_eq!(found.len(), CHANGES.matches("\n====\n").count());
+        assert!(found.iter().all(|c| c.path.starts_with("embedded://bevy_") && c.path.ends_with(".wesl") && !c.from.is_empty()));
+    }
 }

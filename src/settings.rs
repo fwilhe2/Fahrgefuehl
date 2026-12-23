@@ -5,14 +5,14 @@ use bevy::{
     anti_alias::fxaa::Fxaa,
     camera::{CameraUpdateSystems, Hdr},
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
-    light::{cascade::Cascade, CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap, ShadowFilteringMethod, SimulationLightSystems},
+    light::{cascade::Cascade, CascadeShadowConfig, Cascades, DirectionalLightShadowMap, ShadowFilteringMethod, SimulationLightSystems},
     post_process::{bloom::Bloom, motion_blur::MotionBlur},
     prelude::*,
     window::{MonitorSelection, WindowMode},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{game::Game, handling::Style, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
+use crate::{controls::Player, game::Game, handling::Style, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -192,71 +192,76 @@ fn apply(
             camera.insert((MotionBlur { shutter_angle: 0.5, samples: if quality == Quality::High { 8 } else { 6 } }, Bloom { intensity: 0.05, ..Bloom::NATURAL }));
         }
     }
-    let (size, cascades, far) = match quality {
-        Quality::Low => (1024, 2, 90.0),
-        Quality::Medium => (2048, 3, 150.0),
-        Quality::High => (2048, 4, 190.0),
+    // The car's own map, and how far each of the others reaches, m.
+    let (size, reach): (_, &[f32]) = match quality {
+        Quality::Low => (1024, &[6.0, 90.0]),
+        Quality::Medium => (2048, &[6.0, 42.0, 230.0]),
+        Quality::High => (2048, &[6.0, 28.0, 95.0, 330.0]),
     };
     commands.insert_resource(DirectionalLightShadowMap { size });
     for sun in &suns {
-        commands.entity(sun).insert(CascadeShadowConfigBuilder { num_cascades: cascades, maximum_distance: far, first_cascade_far_bound: 11.0, ..default() }.build());
+        commands.entity(sun).insert(CascadeShadowConfig { bounds: reach.to_vec(), overlap_proportion: 0.2, minimum_distance: 0.1 });
     }
 }
 
-/// The view the shadow maps are sized for: about the widest the game uses.
-const SHADOW_FOV: f32 = 86.0;
+/// How wide the first shadow map is: it goes with the player's car, which
+/// just fits in, however it turns.
+const CAR_MAP: f32 = 5.6;
 
-/// Shadow maps of one size, whatever the field of view does. Bevy sizes them
-/// by the view, which here widens and narrows all the time with speed, boost
-/// and braking: every shadow's edge was drawn on another grid each time, and
-/// crawled.
+/// Where the shadow maps lie. Bevy sizes them by the view, which here widens
+/// and narrows all the time with speed, boost and braking: every shadow's
+/// edge was drawn on another grid each time, and crawled.
+///
+/// The first one belongs to the player's car and moves along with it, so the
+/// car and its shadow are drawn alike from frame to frame. The others lie
+/// before the camera, each on a grid that never changes, so what stands
+/// still is drawn alike. Which one counts for a place is up to `sun_shadow`
+/// in `changes.wesl`.
 fn steady_shadows(
     map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection)>,
+    patched: Res<Patched>,
+    cars: Query<&GlobalTransform, With<Player>>,
+    views: Query<&GlobalTransform>,
     mut suns: Query<(&GlobalTransform, &CascadeShadowConfig, &mut Cascades)>,
 ) {
+    if patched.0 != Some(true) {
+        return;
+    }
+    let car = cars.iter().next();
     for (sun, config, mut cascades) in &mut suns {
-        let world_from_light = Mat4::from_quat(sun.rotation());
-        let light_from_world = world_from_light.transpose();
         for (view, slices) in &mut cascades.cascades {
-            let Ok((_, camera, Projection::Perspective(lens))) = views.get(*view) else { continue };
-            let across = Vec2::new(lens.aspect_ratio, 1.0) * (SHADOW_FOV / 2.0).to_radians().tan();
-            let light_from_camera = light_from_world * camera.to_matrix();
-            let mut near = config.minimum_distance;
-            for (slice, &far) in slices.iter_mut().zip(&config.bounds) {
-                *slice = cascade(near, far, across, map.size as f32, world_from_light, light_from_camera);
-                near = far * (1.0 - config.overlap_proportion);
+            let Ok(camera) = views.get(*view) else { continue };
+            let ahead = camera.forward().with_y(0.0).normalize_or_zero();
+            for (i, (slice, &far)) in slices.iter_mut().zip(&config.bounds).enumerate() {
+                *slice = match car {
+                    Some(car) if i == 0 => cascade(car.translation(), CAR_MAP, map.size as f32, sun.rotation(), false),
+                    _ => {
+                        let side = far / 0.92;
+                        cascade(camera.translation() + ahead * side * 0.42, side, map.size as f32, sun.rotation(), true)
+                    }
+                };
             }
         }
     }
 }
 
-/// One slice of the view, from `near` to `far`, `across` wide and high per
-/// metre of distance; on whole texels of a grid that never changes.
-fn cascade(near: f32, far: f32, across: Vec2, texels: f32, world_from_light: Mat4, light_from_camera: Mat4) -> Cascade {
-    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-    for distance in [near, far] {
-        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            let p = light_from_camera.transform_point3(Vec3::new(x * across.x * distance, y * across.y * distance, -distance));
-            (low, high) = (low.min(p), high.max(p));
-        }
-    }
-    let wide = 2.0 * across.length() * far;
-    let deep = (across * (far + near)).extend(far - near).length();
-    let size = wide.max(deep).ceil();
-    let texel = size / texels;
-    let snap = |v: f32| (v / texel).floor() * texel;
-    let centre = Vec3::new(snap((low.x + high.x) / 2.0), snap((low.y + high.y) / 2.0), high.z);
-    let turn = world_from_light.transpose();
-    let cascade_from_world = Mat4::from_cols(turn.x_axis, turn.y_axis, turn.z_axis, (-centre).extend(1.0));
+/// A map `side` metres square across the sun's light round `middle`; on whole
+/// texels of a grid that stays put, if `fixed`.
+fn cascade(middle: Vec3, side: f32, texels: f32, sun: Quat, fixed: bool) -> Cascade {
+    let texel = side / texels;
+    let deep = 1.5 * side + 110.0;
+    let snap = |v: f32| if fixed { (v / texel).floor() * texel } else { v };
+    let at = sun.inverse() * middle;
+    let corner = Vec3::new(snap(at.x), snap(at.y), at.z + deep / 2.0);
+    let cascade_from_world = Mat4::from_translation(-corner) * Mat4::from_quat(sun.inverse());
     let clip_from_cascade = Mat4::from_cols(
-        Vec4::new(2.0 / size, 0.0, 0.0, 0.0),
-        Vec4::new(0.0, 2.0 / size, 0.0, 0.0),
-        Vec4::new(0.0, 0.0, (high.z - low.z).recip(), 0.0),
+        Vec4::new(2.0 / side, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / side, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, deep.recip(), 0.0),
         Vec4::new(0.0, 0.0, 1.0, 1.0),
     );
     Cascade {
-        world_from_cascade: Mat4::from_cols(world_from_light.x_axis, world_from_light.y_axis, world_from_light.z_axis, world_from_light * centre.extend(1.0)),
+        world_from_cascade: Mat4::from_quat(sun) * Mat4::from_translation(corner),
         clip_from_cascade,
         clip_from_world: clip_from_cascade * cascade_from_world,
         texel_size: texel,
@@ -269,18 +274,34 @@ mod tests {
 
     #[test]
     fn shadow_grids_stay_put_while_the_camera_moves() {
-        let sun = Mat4::from_quat(Transform::default().looking_to(Vec3::new(0.6, -0.5, -0.6), Vec3::Y).rotation);
-        let of = |camera: Transform| cascade(0.1, 11.0, Vec2::new(1.6, 0.9), 2048.0, sun, sun.transpose() * camera.to_matrix());
-        let first = of(Transform::from_xyz(400.0, 2.0, -100.0));
-        // Where a fixed point falls on the grid's cells, in texels.
-        let cell = |c: &Cascade| (c.clip_from_world.project_point3(Vec3::new(403.0, 0.0, -108.0)).xy() * 1024.0).rem_euclid(Vec2::ONE);
+        let sun = Transform::default().looking_to(Vec3::new(0.6, -0.5, -0.6), Vec3::Y).rotation;
+        // Where a point falls on a map, in texels.
+        let place = |c: &Cascade, p: Vec3| c.clip_from_world.project_point3(p).xy() * 1024.0;
+        let cell = |c: &Cascade| place(c, Vec3::new(403.0, 0.0, -108.0)).rem_euclid(Vec2::ONE);
+        let car = |k: f32| Vec3::new(400.0 + 0.013 * k, 0.6, -100.0 - 0.21 * k);
+        let (first, own) = (cascade(car(0.0), 40.0, 2048.0, sun, true), cascade(car(0.0), CAR_MAP, 2048.0, sun, false));
         for k in 1..40 {
             let k = k as f32;
-            let now = of(Transform::from_xyz(400.0 + 0.013 * k, 2.0, -100.0 - 0.21 * k).with_rotation(Quat::from_rotation_y(0.01 * k)));
-            assert_eq!(now.texel_size, first.texel_size);
-            let off = (cell(&now) - cell(&first)).abs();
+            let off = (cell(&cascade(car(k), 40.0, 2048.0, sun, true)) - cell(&first)).abs();
             let off = off.min(1.0 - off);
             assert!(off.max_element() < 0.02, "moved {off} of a texel at {k}");
+            // And the car's own goes along with it.
+            let wing = Vec3::new(0.9, 0.2, 1.7);
+            let off = (place(&cascade(car(k), CAR_MAP, 2048.0, sun, false), car(k) + wing) - place(&own, car(0.0) + wing)).abs();
+            assert!(off.max_element() < 0.1, "the car moved {off} of a texel at {k}");
+        }
+    }
+
+    #[test]
+    fn the_car_fits_its_shadow_map() {
+        let sun = Transform::default().looking_to(Vec3::new(0.3, -0.2, 0.9), Vec3::Y).rotation;
+        let map = cascade(Vec3::ZERO, CAR_MAP, 2048.0, sun, false);
+        for turn in 0..32 {
+            let turn = Quat::from_rotation_y(turn as f32 * 0.2);
+            for corner in [Vec3::new(0.98, -0.6, 2.3), Vec3::new(0.8, 0.62, 0.4), Vec3::new(-0.8, -0.6, -2.35)] {
+                let at = map.clip_from_world.project_point3(turn * corner);
+                assert!(at.xy().abs().max_element() < 0.93 && at.z > 0.0 && at.z < 1.0, "{corner} is at {at}");
+            }
         }
     }
 }

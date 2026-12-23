@@ -222,8 +222,22 @@ fn main() {
             }
         });
     }
+    // `RACING_STEP=60`: every frame lasts a sixtieth, however long it took:
+    // the same drive and the same pictures each run, one frame after the
+    // other. `60,30` takes turns, as a machine at its limit does.
+    let steps: Vec<f64> = std::env::var("RACING_STEP").unwrap_or_default().split(',').filter_map(|r| r.trim().parse().ok()).collect();
+    if !steps.is_empty() {
+        let mut frame = 0;
+        app.insert_resource(bevy::time::TimeUpdateStrategy::Automatic).add_systems(Last, move |mut strategy: ResMut<bevy::time::TimeUpdateStrategy>| {
+            *strategy = bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / steps[frame % steps.len()]));
+            frame += 1;
+        });
+    }
     if let Ok(dir) = std::env::var("RACING_TOUR") {
         app.add_plugins(tour::TourPlugin { dir });
+    }
+    if let Some(from) = std::env::var("RACING_GLIDE").ok().and_then(|m| m.parse().ok()) {
+        app.add_plugins(tour::GlidePlugin { from });
     }
     if let Ok(script) = std::env::var("RACING_KEYS") {
         app.add_plugins(tour::KeysPlugin { script });

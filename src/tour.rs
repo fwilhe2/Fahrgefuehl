@@ -13,7 +13,7 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use crate::{circuit::Circuit, controls::Player};
+use crate::{car::CarState, circuit::Circuit, controls::Player};
 
 struct Stop {
     name: &'static str,
@@ -99,6 +99,9 @@ fn tour(
         })
         .collect();
     let stops = if circuit.track.key == crate::tracks::TRACKS[0].key { STOPS } else { &away[..] };
+    // `RACING_STOPS=2,3,9`: only those whose names start so.
+    let wanted = std::env::var("RACING_STOPS").unwrap_or_default();
+    let stops: Vec<&Stop> = stops.iter().filter(|s| wanted.is_empty() || wanted.split(',').any(|w| s.name.starts_with(w))).collect();
     let Some(stop) = stops.get(tour.stop) else {
         exit.write(AppExit::Success);
         return;
@@ -143,6 +146,65 @@ fn tour(
         tour.stop += 1;
         tour.frame = 0;
         tour.gpu.clear();
+    }
+}
+
+/// `RACING_GLIDE=300`: from that many metres past the line all cars glide
+/// along the road at one speed, the camera with them, so that whatever
+/// changes on them from one frame to the next is flicker. With
+/// `RACING_MODE=race` and `RACING_STEP=60`.
+pub struct GlidePlugin {
+    pub from: f32,
+}
+
+#[derive(Resource)]
+struct Glide(f32);
+
+impl Plugin for GlidePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Glide(self.from)).add_systems(PostUpdate, glide.after(crate::view::chase).before(crate::bodywork::place_wheels).before(TransformSystems::Propagate));
+    }
+}
+
+fn glide(
+    time: Res<Time>,
+    from: Res<Glide>,
+    circuit: Res<Circuit>,
+    mut physics: ResMut<Time<Physics>>,
+    mut cars: Query<(&mut Transform, &mut CarState, Has<Player>), Without<Camera3d>>,
+    camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    const SPEED: f32 = 45.0;
+    // They stand on their wheels by then.
+    let t = time.elapsed_secs() - 1.5;
+    if t < 0.0 {
+        return;
+    }
+    physics.pause();
+    // The road's own samples are metres apart: smoothly from one to the next.
+    let between = |metres: f32, u: f32, lift: f32| {
+        let step = crate::circuit::STEP;
+        let first = (metres / step).floor() * step;
+        let part = (metres - first) / step;
+        let (a, b) = (circuit.at_line(first), circuit.at_line(first + step));
+        Transform::from_translation(a.across(u, lift).lerp(b.across(u, lift), part)).looking_to(a.forward.lerp(b.forward, part), Vec3::Y)
+    };
+    let mut rival = 0;
+    for (mut transform, mut state, player) in &mut cars {
+        let (ahead, u) = if player { (0.0, 0.0) } else { [(9.0, -2.4), (15.0, 2.2), (23.0, -1.6), (34.0, 2.0), (50.0, -2.0)][rival % 5] };
+        rival += !player as usize;
+        let metres = from.0 + SPEED * t + ahead;
+        *transform = between(metres, u, transform.translation.y.clamp(0.3, 0.8));
+        for wheel in &mut state.wheels {
+            wheel.spin = SPEED * t / 0.34;
+        }
+        state.speed = SPEED;
+    }
+    let place = between(from.0 + SPEED * t, 0.0, 0.62);
+    let (mut camera, mut lens) = camera.into_inner();
+    *camera = Transform::from_translation(place.transform_point(CHASE.0)).looking_at(place.transform_point(CHASE.1), Vec3::Y);
+    if let Projection::Perspective(lens) = &mut *lens {
+        lens.fov = 70f32.to_radians();
     }
 }
 

@@ -634,7 +634,7 @@ fn shade_texture() -> Image {
     })
 }
 
-fn place_wheels(cars: Query<(&CarSpec, &CarState, &Children)>, mut wheels: Query<(&WheelLook, &mut Transform)>) {
+pub fn place_wheels(cars: Query<(&CarSpec, &CarState, &Children)>, mut wheels: Query<(&WheelLook, &mut Transform)>) {
     for (spec, state, children) in &cars {
         for child in children.iter() {
             let Ok((look, mut transform)) = wheels.get_mut(child) else { continue };

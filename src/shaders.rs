@@ -21,7 +21,7 @@ struct Change {
     to: &'static str,
 }
 
-const CHANGES: [Change; 2] = [
+const CHANGES: &[Change] = &[
     // No lists of lights, probes and decals to go through: empty ranges the
     // compiler can see are empty. The headlights, the first two lights there
     // are, by themselves: only what they light, no shine.
@@ -86,7 +86,7 @@ fn patch(mut patched: ResMut<Patched>, server: Res<AssetServer>, mut shaders: Re
         return;
     }
     let mut ready = Vec::new();
-    for change in &CHANGES {
+    for change in CHANGES {
         let Some(handle) = server.get_handle::<Shader>(change.path) else { return };
         let Some(shader) = shaders.get(&handle) else { return };
         let source = shader.source.as_str();

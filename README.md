@@ -190,7 +190,14 @@ sound files. The sky (`src/sky.rs`) is worked out into a cube map, and
 blurred copies of it are the ambient light and the reflections. The land,
 the road, the walls and all that stands by them are meshes built from the
 circuit's centreline (`src/scenery.rs`, `src/roadside.rs`); the car is one
-smooth surface over a few curves (`src/bodywork.rs`).
+smooth surface over a few curves (`src/bodywork.rs`). What is on it (seams,
+lamps, grille, windows, number plates, stripes) is painted into one picture
+(`src/skin.rs`), not built: details finer than a pixel then fade in the
+distance and don't flicker.
+
+What the game changes in Bevy's shaders is in `src/changes.wesl`, each with
+its reason. The first shadow map belongs to the player's car and moves along
+with it; the others lie on grids that never move, so shadows keep still.
 
 ## Places, and how large they can be
 
@@ -238,6 +245,15 @@ the second.
 
 `RACING_FPS=1` prints frames per second, the worst frame and the CPU time
 spent in physics, once a second.
+
+To look for flicker: `RACING_STEP=60` makes every frame a 60th of a second
+long, however long it took (`60,30` takes turns), and `RACING_GLIDE=300` lets
+all cars glide along the road at one speed from 300 m past the line, the
+camera with them. What changes on a car from one picture to the next is
+flicker. `RACING_STOPS=2,3` takes only those places of the tour.
+`RACING_LOOK="sun=1.2,exposure=0.2,contrast=1.1"` tries other light and
+colours, `RACING_SHADERS=file` other shader changes than those in
+`src/changes.wesl`, both without a build.
 
 **"DeviceLost" and the game quits?** The graphics chip hung. `src/shaders.rs`
 keeps Bevy's shaders short enough for Intel's driver, which otherwise does

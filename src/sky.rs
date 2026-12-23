@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
-        view::{ColorGrading, ColorGradingGlobal},
+        view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -164,7 +164,7 @@ fn hang(
     let (sky, diffuse, specular) = (images.add(sky), images.add(diffuse), images.add(specular));
     let color = |v: Vec3| Color::linear_rgb(v.x, v.y, v.z);
     for (mut sun, mut transform) in &mut suns {
-        sun.illuminance = air.lux;
+        sun.illuminance = air.lux * look("sun", 1.0);
         sun.color = color(air.light);
         *transform = Transform::default().looking_to(-air.sun, Vec3::Y);
     }
@@ -172,15 +172,20 @@ fn hang(
         commands.entity(camera).insert((
             Hdr,
             Skybox { image: Some(sky.clone()), brightness: UNIT, ..default() },
-            EnvironmentMapLight { diffuse_map: diffuse.clone(), specular_map: specular.clone(), intensity: UNIT, ..default() },
+            EnvironmentMapLight { diffuse_map: diffuse.clone(), specular_map: specular.clone(), intensity: UNIT * look("ambient", 1.0), ..default() },
             DistanceFog {
                 color: color(air.horizon(Vec3::NEG_Z.lerp(-air.sun, 0.7).with_y(0.0).normalize_or(Vec3::NEG_Z))),
                 directional_light_color: color(air.haze_sun).with_alpha(0.035 * air.disc),
                 directional_light_exponent: 10.0,
                 falloff: FogFalloff::from_visibility_squared(air.visibility),
             },
-            // The tonemapper pales bright colours; give some back.
-            ColorGrading { global: ColorGradingGlobal { post_saturation: 1.18, ..default() }, ..default() },
+            // The tonemapper pales and flattens; give some back.
+            ColorGrading {
+                global: ColorGradingGlobal { exposure: look("exposure", 0.3), post_saturation: look("saturation", 1.10), ..default() },
+                shadows: ColorGradingSection { contrast: look("dark", 1.0), ..default() },
+                midtones: ColorGradingSection { contrast: look("contrast", 1.0), ..default() },
+                highlights: ColorGradingSection { contrast: look("bright", 1.0), ..default() },
+            },
         ));
     }
 }
@@ -236,9 +241,26 @@ fn radiance(air: &Air, dir: Vec3) -> Vec3 {
     color
 }
 
-/// What a surface sees: the sky, and below the horizon sunlit ground.
+/// What a surface sees: the sky down to a line of trees and hills, sunlit
+/// ground before them, and the road all round. It is this dark band under the
+/// bright sky that makes paint look like paint.
 fn surroundings(air: &Air, dir: Vec3) -> Vec3 {
-    radiance(air, dir).lerp(air.ground, smoothstep(0.01, -0.09, dir.y))
+    let turn = dir.x.atan2(dir.z);
+    // Tree tops against the sky, higher here and lower there.
+    let ring = |scale: f32, seed: u32| noise((turn / TAU + 0.5) * scale, 0.5, scale as i32, seed);
+    let top = 0.022 + 0.085 * ring(9.0, 61) * ring(23.0, 62) + 0.030 * ring(110.0, 63);
+    let trees = air.ground * Vec3::new(0.30, 0.36, 0.30) * (0.7 + 0.6 * ring(170.0, 64));
+    let haze = air.horizon(Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z));
+    let color = radiance(air, dir).lerp(trees.lerp(haze, 0.16), smoothstep(top + 0.012, top - 0.004, dir.y));
+    let road = Vec3::splat(air.ground.element_sum() / 3.0) * Vec3::new(1.12, 1.10, 1.06);
+    color.lerp(air.ground, smoothstep(0.004, -0.02, dir.y)).lerp(road, smoothstep(-0.05, -0.14, dir.y))
+}
+
+/// `RACING_LOOK="sun=1.2,contrast=1.1"`: other numbers for light and colour
+/// than the usual ones, to try without building.
+pub fn look(name: &str, usual: f32) -> f32 {
+    let wanted = std::env::var("RACING_LOOK").unwrap_or_default();
+    wanted.split(',').filter_map(|n| n.split_once('=')).find(|n| n.0.trim() == name).and_then(|n| n.1.trim().parse().ok()).unwrap_or(usual)
 }
 
 /// The world direction of a cube map's texel, `u` and `v` from −1 to 1.

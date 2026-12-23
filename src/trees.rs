@@ -21,7 +21,7 @@ pub struct Canvas {
 }
 
 /// The foliage's image: leaves on its left half, a fir's branch on its right.
-const CELL: usize = 256;
+const CELL: usize = 512;
 
 impl Canvas {
     fn new(wide: usize, high: usize) -> Self {
@@ -81,63 +81,82 @@ pub fn foliage() -> Canvas {
     let mut canvas = Canvas::new(2 * CELL, CELL);
     let half = CELL as f32 / 2.0;
     let r = |k: i32, n: i32| hash(k, n, 401);
-    // Twigs out of the middle with leaves on both sides: the ones behind
-    // first, in more shade.
-    const TWIGS: i32 = 15;
+    // Twigs out of the middle, shoots off both their sides, leaves along
+    // these: the ones behind first, in more shade.
+    const TWIGS: i32 = 26;
     for t in 0..TWIGS {
         let front = t as f32 / (TWIGS - 1) as f32;
         let a = t as f32 * 2.399_96 + 0.6 * r(t, 0);
-        let dir = Vec2::from_angle(a);
-        let from = Vec2::splat(half) + dir * half * 0.06;
-        let reach = half * (0.90 - 0.42 * front) * (0.82 + 0.18 * r(t, 1));
-        let bend = (r(t, 2) - 0.5) * 0.9;
-        canvas.line(from, from + dir * reach * 0.8, 2.0, [0.42, 0.34, 0.26]);
-        let leaves = (reach / 9.0) as i32;
-        for k in 0..leaves {
-            let s = (k as f32 + 0.6) / leaves as f32;
+        let from = Vec2::splat(half) + Vec2::from_angle(a) * half * 0.05;
+        let reach = half * (0.88 - 0.36 * front) * (0.78 + 0.22 * r(t, 1));
+        let bend = (r(t, 2) - 0.5) * 1.0;
+        let on = |s: f32| from + Vec2::from_angle(a + 0.5 * bend * s) * reach * s;
+        canvas.line(from, on(0.9), 2.6, [0.40, 0.33, 0.25]);
+        let shoots = (reach / 17.0) as i32;
+        for k in 0..shoots {
+            let q = |n: i32| hash(k + 40 * t, n, 405);
+            let s = (k as f32 + 0.8) / shoots as f32;
             let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-            let along = Vec2::from_angle(a + bend * s);
-            let turn = side * (0.95 - 0.55 * s) + (r(k, 30 + t) - 0.5) * 0.7;
-            let light = 0.52 + 0.34 * front + 0.16 * r(k, 60 + t);
-            let size = half * (0.23 - 0.06 * s) * (0.8 + 0.4 * r(k, 90 + t));
-            canvas.leaf(from + along * reach * s * 0.86, Vec2::from_angle(a + bend * s + turn), size, light, r(k, 120 + t));
+            let away = a + bend * s + side * (1.05 - 0.75 * s) + (q(0) - 0.5) * 0.6;
+            let length = half * (0.36 - 0.18 * s) * (0.7 + 0.5 * q(1));
+            let (foot, dir) = (on(s), Vec2::from_angle(away));
+            canvas.line(foot, foot + dir * length, 1.5, [0.38, 0.36, 0.24]);
+            // Each shoot catches the light its own way.
+            let light = (0.42 + 0.44 * front + 0.10 * s) * (0.80 + 0.36 * q(2));
+            let warm = q(3);
+            let leaves = (length / 7.0) as i32;
+            for i in 0..=leaves {
+                let f = i as f32 / leaves.max(1) as f32;
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let turn = side * (1.0 - 0.8 * f) + (hash(i, k + 40 * t, 406) - 0.5) * 0.9;
+                let size = 19.0 * (0.75 + 0.5 * hash(i, k + 40 * t, 407));
+                canvas.leaf(foot + dir * length * f, Vec2::from_angle(away + turn), size, light * (0.88 + 0.26 * hash(i, k + 40 * t, 408)), warm);
+            }
         }
     }
-    // The branch: a stem, twigs off both sides pointing forward, needles
-    // all along them.
-    let foot = Vec2::new(CELL as f32 + 6.0, half);
-    let long = CELL as f32 - 16.0;
+    // The branch: a stem, twigs off both sides pointing forward, smaller ones
+    // off these, needles all along them.
+    let foot = Vec2::new(CELL as f32 + 12.0, half);
+    let long = CELL as f32 - 32.0;
     let bark = [0.40, 0.33, 0.27];
-    let needles = |canvas: &mut Canvas, a: Vec2, b: Vec2, seed: i32| {
+    let needles = |canvas: &mut Canvas, a: Vec2, b: Vec2, light: f32, seed: i32| {
         let dir = (b - a).normalize_or(Vec2::X);
-        let count = (a.distance(b) / 2.1) as i32;
-        for k in 0..count {
-            let s = k as f32 / count as f32;
+        let count = (a.distance(b) / 2.7) as i32;
+        for k in 0..=count {
+            let s = k as f32 / count.max(1) as f32;
             for side in [-1.0f32, 1.0] {
-                let turn = side * (0.75 + 0.35 * hash(k, seed, 402));
-                let length = 12.0 * (0.75 + 0.45 * hash(k, seed, 403));
-                let light = 0.55 + 0.40 * hash(k, seed + side as i32, 404) + 0.12 * s;
+                let turn = side * (0.62 + 0.40 * hash(k, seed, 402));
+                let length = 16.0 * (0.70 + 0.45 * hash(k, seed, 403)) * (1.0 - 0.35 * s);
+                let light = light * (0.62 + 0.42 * hash(k, seed + side as i32, 404) + 0.16 * s);
                 let from = a.lerp(b, s);
-                canvas.line(from, from + Vec2::from_angle(turn).rotate(dir) * length, 1.9, [light * 0.95, light, light * 0.88]);
+                canvas.line(from, from + Vec2::from_angle(turn).rotate(dir) * length, 2.0, [light * 0.95, light, light * 0.90]);
             }
         }
     };
-    const PAIRS: i32 = 13;
+    const PAIRS: i32 = 15;
     for k in 0..PAIRS {
         let s = (k as f32 + 0.3) / PAIRS as f32;
         for side in [-1.0f32, 1.0] {
             let n = 2 * k + (side > 0.0) as i32;
             let from = foot + Vec2::X * long * (s + 0.02 * side);
             // Longest a third of the way out.
-            let length = half * 0.96 * (0.45 + 1.8 * s).min(1.18 - 1.05 * s).min(1.0) * (0.86 + 0.14 * r(n, 200));
-            let dir = Vec2::from_angle(side * (0.95 - 0.25 * s));
+            let length = half * 0.96 * (0.45 + 1.8 * s).min(1.18 - 1.05 * s).min(1.0) * (0.72 + 0.28 * r(n, 200));
+            let dir = Vec2::from_angle(side * (1.0 - 0.30 * s + 0.16 * (r(n, 201) - 0.5)));
             let tip = from + dir * length;
-            canvas.line(from, tip, 1.8, bark);
-            needles(&mut canvas, from, tip, 300 + 4 * n);
+            let light = 0.82 + 0.30 * r(n, 202);
+            let small = (length / 26.0) as i32;
+            for i in 1..small {
+                let f = i as f32 / small as f32;
+                let away = Vec2::from_angle(if i % 2 == 0 { 0.75 } else { -0.75 }).rotate(dir);
+                let start = from + dir * length * f;
+                needles(&mut canvas, start, start + away * (1.0 - 0.6 * f) * 40.0 * (0.7 + 0.5 * hash(i, n, 409)), light * 0.85, 1000 + 50 * n + i);
+            }
+            canvas.line(from, tip, 2.4, bark);
+            needles(&mut canvas, from, tip, light, 300 + 4 * n);
         }
     }
-    canvas.line(foot, foot + Vec2::X * long * 0.96, 3.0, bark);
-    needles(&mut canvas, foot + Vec2::X * long * 0.1, foot + Vec2::X * long, 900);
+    canvas.line(foot, foot + Vec2::X * long * 0.96, 4.0, bark);
+    needles(&mut canvas, foot + Vec2::X * long * 0.1, foot + Vec2::X * long, 1.0, 900);
     canvas
 }
 
@@ -219,9 +238,9 @@ fn broadleaf(grown: &mut Growth, at: Vec3, height: f32, seed: u32) {
     let slender = r(8) > 0.72;
     let bark = if slender { srgb(0.62, 0.60, 0.55) } else { srgb(0.31, 0.25, 0.19) };
     let color = if slender {
-        srgb(0.46, 0.54, 0.20).lerp(srgb(0.60, 0.56, 0.20), r(0))
+        srgb(0.31, 0.42, 0.19).lerp(srgb(0.39, 0.46, 0.21), r(0))
     } else {
-        srgb(0.36, 0.46, 0.16).lerp(srgb(0.25, 0.40, 0.15), r(0)).lerp(srgb(0.55, 0.50, 0.17), 0.45 * (r(1) - 0.75).max(0.0) * 4.0)
+        srgb(0.27, 0.38, 0.17).lerp(srgb(0.20, 0.32, 0.15), r(0)).lerp(srgb(0.42, 0.43, 0.19), 0.35 * (r(1) - 0.75).max(0.0) * 4.0)
     };
     let (spread, tall, middle) = if slender { (0.19, 0.36, 0.62) } else { (0.32 + 0.05 * r(9), 0.35, 0.61) };
     let crown = Vec3::new(spread, tall, spread) * height;
@@ -260,7 +279,7 @@ fn broadleaf(grown: &mut Growth, at: Vec3, height: f32, seed: u32) {
 /// toward the top.
 fn fir(grown: &mut Growth, at: Vec3, height: f32, seed: u32) {
     let r = |k: i32| hash(k, 6, seed);
-    let color = srgb(0.20, 0.35, 0.20).lerp(srgb(0.29, 0.41, 0.19), r(0));
+    let color = srgb(0.17, 0.27, 0.18).lerp(srgb(0.23, 0.32, 0.18), r(0));
     let bark = srgb(0.29, 0.22, 0.17);
     let widest = height * (0.19 + 0.05 * r(1));
     let foot = 0.07 + 0.07 * r(2);
@@ -313,7 +332,7 @@ fn fir(grown: &mut Growth, at: Vec3, height: f32, seed: u32) {
 /// A bush, `at` its middle.
 pub fn bush(grown: &mut Growth, at: Vec3, size: f32, seed: u32) {
     let r = |k: i32| hash(k, 12, seed);
-    let color = srgb(0.32, 0.44, 0.17).lerp(srgb(0.46, 0.49, 0.19), r(1));
+    let color = srgb(0.26, 0.37, 0.17).lerp(srgb(0.35, 0.41, 0.19), r(1));
     let half = Vec3::new(size * 1.1, size * 0.85, size * 1.1);
     core(&mut grown.solid, at - Vec3::Y * half.y * 0.35, half * 0.45, color * 0.16);
     // Three lumps grown together.

@@ -198,7 +198,7 @@ fn land(
     let row = cells + 1;
     let heights: Vec<f32> = (0..row * row).map(|k| flats.height(Vec2::new(at(k % row), at(k / row)))).collect();
     let height = |i: i32, j: i32| heights[(j.clamp(0, cells) * row + i.clamp(0, cells)) as usize];
-    let (dry, green, dark) = (srgb(0.55, 0.52, 0.33), srgb(0.38, 0.44, 0.22), srgb(0.21, 0.27, 0.15));
+    let (dry, green, dark) = (srgb(0.56, 0.54, 0.34), srgb(0.38, 0.47, 0.23), srgb(0.23, 0.30, 0.16));
     let paved = |i: i32, j: i32| {
         let p = Vec2::new(at(i) + CELL / 2.0, at(j) + CELL / 2.0);
         flats.paved.is_some_and(|(low, high)| p.cmpgt(low).all() && p.cmplt(high).all())
@@ -260,20 +260,36 @@ fn land(
     }
 }
 
-/// Seven metres of grass: blades and clumps around white, for the land's
-/// own colour to tint.
+/// Seven metres of grass: blades over blades, clumps and dry patches, around
+/// white, for the land's own colour to tint.
 pub fn grass_texture() -> Image {
-    const SIZE: usize = 512;
-    textures::tiling(SIZE, true, |x, y| {
-        let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
-        let clump = fbm(u * 24.0, v * 24.0, 24, 3, 7);
-        let blade = noise(u * 170.0, v * 60.0, 0, 8) * 0.5 + hash(x as i32, y as i32, 9) * 0.5;
-        let fade = |t: f32| (t.min(1.0 - t) * 40.0).min(1.0);
-        let edge = fade(u) * fade(v);
-        let light = 0.70 + 0.26 * (clump - 0.5) + 0.34 * (blade - 0.5) * (0.3 + 0.7 * edge);
-        let straw = smoothstep(0.60, 0.75, fbm(u * 12.0, v * 12.0, 12, 4, 17));
-        [light * (1.0 + 0.10 * straw), light, light * (0.95 - 0.15 * straw), 1.0]
-    })
+    const SIZE: usize = 1024;
+    let mut field: Vec<[f32; 4]> = (0..SIZE * SIZE)
+        .map(|i| {
+            let light = 0.42 + 0.16 * hash((i % SIZE) as i32, (i / SIZE) as i32, 9);
+            [light * 1.02, light * 0.98, light * 0.92, 1.0]
+        })
+        .collect();
+    // The later ones on top, in more light.
+    const BLADES: usize = 95_000;
+    for k in 0..BLADES {
+        let r = |n: i32| hash(k as i32, n, 18);
+        let at = Vec2::new(r(0), r(1)) * SIZE as f32;
+        let clump = fbm(at.x * 24.0 / SIZE as f32, at.y * 24.0 / SIZE as f32, 24, 3, 7);
+        let long = 5.0 + 13.0 * r(2) * (0.4 + clump);
+        let dir = Vec2::from_angle(r(3) * TAU);
+        let bend = dir.perp() * (r(4) - 0.5) * 0.7;
+        let light = (0.50 + 0.42 * k as f32 / BLADES as f32) * (0.72 + 0.40 * r(5)) + 0.34 * (clump - 0.5);
+        let dry = smoothstep(0.80, 1.0, r(6) + 0.5 * (fbm(at.x * 12.0 / SIZE as f32, at.y * 12.0 / SIZE as f32, 12, 4, 17) - 0.5));
+        let color = [light * (0.98 + 0.30 * dry), light * (1.0 + 0.04 * dry), light * (0.94 - 0.22 * dry), 1.0];
+        for s in 0..long as usize {
+            let t = s as f32 / long;
+            let p = at + (dir + bend * t) * s as f32;
+            let (x, y) = ((p.x as i32).rem_euclid(SIZE as i32) as usize, (p.y as i32).rem_euclid(SIZE as i32) as usize);
+            field[y * SIZE + x] = color.map(|c| (c * (0.82 + 0.26 * t)).min(1.0));
+        }
+    }
+    textures::tiling(SIZE, true, |x, y| field[y * SIZE + x])
 }
 
 /// The trees of one square of land.

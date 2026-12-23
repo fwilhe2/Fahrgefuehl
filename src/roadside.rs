@@ -166,13 +166,13 @@ fn road(
     let asphalt = images.add(asphalt_texture());
     let surface = materials.add(StandardMaterial {
         base_color_texture: Some(asphalt.clone()),
-        normal_map_texture: Some(images.add(textures::normals(512, 0.75, |x, y| grain(x, y, 512)))),
+        normal_map_texture: Some(images.add(textures::normals(1024, 0.55, |x, y| grain(x, y, 1024)))),
         perceptual_roughness: 0.78,
         reflectance: 0.35,
         ..default()
     });
     // A whole number of tiles round the loop.
-    let tile = circuit.length / (circuit.length / 5.0).round();
+    let tile = circuit.length / (circuit.length / 4.0).round();
     const COLUMNS: usize = 26;
     for from in (0..n).step_by(CHUNK) {
         let rows: Vec<_> = (from..=(from + CHUNK).min(n))
@@ -194,7 +194,7 @@ fn road(
                         // Dust gathers off line, by the walls.
                         let dust = ((u.abs() - WIDTH / 2.0 + 1.3) / 1.3).clamp(0.0, 1.0);
                         let color = Vec3::splat(shade).lerp(Vec3::new(1.35, 1.20, 0.95), 0.45 * dust * (0.4 + noise(u, along * 0.2, 0, 62)));
-                        (s.across(u, 0.0), color, Vec2::new(u / 5.0, along / tile))
+                        (s.across(u, 0.0), color, Vec2::new(u / 4.0, along / tile))
                     })
                     .collect()
             })
@@ -311,26 +311,47 @@ fn road(
     commands.spawn((Name::new("Start"), Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(paint), NotShadowCaster));
 }
 
-/// The asphalt's stones, as height 0 to 1.
-fn grain(x: usize, y: usize, size: usize) -> f32 {
-    let scale = 512.0 / size as f32;
-    let (u, v) = (x as f32 * scale, y as f32 * scale);
-    0.55 * noise(u / 3.0, v / 3.0, 0, 31) + 0.45 * hash(x as i32, y as i32, 32)
+/// A stone of the asphalt every few pixels, jumbled: which one lies here,
+/// and how far from its middle, 0 to 1.
+fn stone(x: usize, y: usize, size: usize, across: f32) -> (f32, f32) {
+    let cells = (size as f32 / across).round() as i32;
+    let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * cells as f32 / size as f32;
+    let home = p.floor();
+    let mut near = (f32::MAX, 0.0);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let cell = home + Vec2::new(dx as f32, dy as f32);
+            let (i, j) = ((cell.x as i32).rem_euclid(cells), (cell.y as i32).rem_euclid(cells));
+            let d = (cell + 0.5 + 0.7 * (Vec2::new(hash(i, j, 38), hash(i, j, 39)) - 0.5) - p).length();
+            if d < near.0 {
+                near = (d, hash(i, j, 40));
+            }
+        }
+    }
+    (near.1, (near.0 / 0.75).min(1.0))
 }
 
-/// Five metres of asphalt.
+/// The asphalt's stones, as height 0 to 1.
+fn grain(x: usize, y: usize, size: usize) -> f32 {
+    let (which, off) = stone(x, y, size, 2.6);
+    0.5 * which + 0.5 * (1.0 - off * off)
+}
+
+/// Four metres of asphalt: stones about a centimetre across, grey, a few of
+/// them pale, in black binder.
 pub fn asphalt_texture() -> Image {
     const SIZE: usize = 1024;
     textures::tiling(SIZE, true, |x, y| {
         let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
-        let stone = hash(x as i32 / 2, y as i32 / 2, 33);
-        let bright = if stone > 0.94 { 0.055 } else { 0.0 };
+        let (which, off) = stone(x, y, SIZE, 3.1);
+        let pale = if which > 0.97 { 0.12 } else if which < 0.10 { -0.05 } else { 0.0 };
+        let body = 0.385 + 0.10 * (which - 0.5) + pale;
         let patch = fbm(u * 6.0, v * 6.0, 6, 4, 34) - 0.5;
         // Fine cracks: where noise crosses its middle.
-        let vein = (fbm(u * 5.0, v * 5.0, 5, 5, 35) - 0.5).abs();
-        let crack = (1.0 - vein / 0.006).max(0.0) * if noise(u * 4.0, v * 4.0, 4, 36) > 0.62 { 0.09 } else { 0.0 };
-        let value = 0.335 + 0.05 * (stone - 0.5) + bright + 0.05 * (hash(x as i32, y as i32, 37) - 0.5) + 0.06 * patch - crack;
-        [value * 1.01, value, value * 0.99, 1.0]
+        let vein = (fbm(u * 4.0, v * 4.0, 4, 5, 35) - 0.5).abs();
+        let crack = (1.0 - vein / 0.004).max(0.0) * if noise(u * 4.0, v * 4.0, 4, 36) > 0.68 { 0.12 } else { 0.0 };
+        let value = body - 0.11 * off.powi(3) + 0.035 * (hash(x as i32, y as i32, 37) - 0.5) + 0.075 * patch - crack;
+        [value * 1.008, value, value * 0.985, 1.0]
     })
 }
 
@@ -338,7 +359,7 @@ pub fn paint_texture() -> Image {
     textures::tiling(256, true, |x, y| {
         let (u, v) = (x as f32 / 256.0, y as f32 / 256.0);
         let worn = ((fbm(u * 14.0, v * 14.0, 14, 4, 71) - 0.56) * 6.0).clamp(0.0, 1.0);
-        let value = 0.97 - 0.38 * worn - 0.06 * hash(x as i32, y as i32, 72);
+        let value = 0.97 - 0.20 * worn - 0.06 * hash(x as i32, y as i32, 72);
         [value, value, value, 1.0]
     })
 }
@@ -351,9 +372,15 @@ fn concrete_texture() -> Image {
         let blotch = fbm(u * 5.0, v * 5.0, 5, 5, 81) - 0.5;
         let streak = noise(u * 48.0, v * 3.0, 0, 82) - 0.5;
         let pore = if hash(x as i32 / 2, y as i32 / 2, 83) > 0.992 { 0.16 } else { 0.0 };
-        let joint = if x < 5 { 0.34 } else { 0.0 };
-        let value = 0.86 + 0.20 * blotch + 0.07 * streak - pore - joint;
-        [value, value, value * 0.985, 1.0]
+        let joint = if x < 4 { 0.40 } else if x < 9 { 0.07 } else { 0.0 };
+        // What runs down it in the rain, and tyres that touched it: black
+        // rubber at the height of a wheel (a wall is 0.225 of this high).
+        let run = (fbm(u * 60.0, v * 2.0 + 0.5, 0, 3, 84) - 0.52).max(0.0) * 0.45;
+        let high = v / 0.225;
+        let scrape = (noise(u * 5.0, high * 26.0, 0, 85) - 0.58).max(0.0) * (noise(u * 3.0, 4.5, 3, 86) - 0.35).max(0.0) * 9.0;
+        let rubber = 0.5 * scrape.min(0.5) * ((high - 0.22) * 6.0).clamp(0.0, 1.0) * ((0.66 - high) * 6.0).clamp(0.0, 1.0);
+        let value = 0.84 + 0.24 * blotch + 0.07 * streak - pore - joint - run - rubber;
+        [value, value * 0.995, value * 0.965, 1.0]
     })
 }
 

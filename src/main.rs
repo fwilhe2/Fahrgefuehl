@@ -30,6 +30,7 @@ mod settings;
 mod shaders;
 mod shapes;
 mod sights;
+mod skin;
 mod sky;
 mod sound;
 mod stadium;

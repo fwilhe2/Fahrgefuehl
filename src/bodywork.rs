@@ -1,11 +1,14 @@
 //! The car's looks: a coupé whose body is one smooth surface over a few
 //! curves (how wide, how high, along its length), with everything on it
-//! (lamps, seams, vents) laid out on that same surface; and its wheels.
+//! (lamps, seams, windows) painted in one picture, see `skin`; and its wheels.
 //!
 //! Heights here are above the road with the car at rest; `Car` puts them
 //! into the car's own frame.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+};
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -13,6 +16,7 @@ use crate::{
     car::{CarSpec, CarState},
     controls::Player,
     shapes::{Shape, srgb},
+    skin::{self, Patch, Skin, Wheels},
     sky::Mood,
     textures,
 };
@@ -46,7 +50,10 @@ pub struct WheelLook {
 
 /// The soft dark under a car, where the sky doesn't reach.
 #[derive(Component)]
-pub struct Underneath;
+pub struct Underneath {
+    /// How much of the car is on the ground, lately.
+    down: f32,
+}
 
 /// This car's rear lamps, brighter under braking.
 #[derive(Component)]
@@ -56,7 +63,7 @@ pub struct BodyworkPlugin;
 
 impl Plugin for BodyworkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_cars, brake_lamps, underneath, headlights))
+        app.add_systems(Update, (dress_cars, brake_lamps, underneath, headlights, spokes_blur))
             .add_systems(PostUpdate, (place_wheels, lay_shade).before(TransformSystems::Propagate));
     }
 }
@@ -110,12 +117,22 @@ fn curve(keys: &[(f32, f32)], x: f32) -> f32 {
     a.1 * (2.0 * t3 - 3.0 * t2 + 1.0) + slope(i - 1) * w * (t3 - 2.0 * t2 + t) + b.1 * (3.0 * t2 - 2.0 * t3) + slope(i) * w * (t3 - t2)
 }
 
+/// The same without its small kinks, which reflections would show.
+fn soft(keys: &[(f32, f32)], x: f32) -> f32 {
+    const H: f32 = 0.05;
+    (curve(keys, x - 2.0 * H) + 4.0 * curve(keys, x - H) + 6.0 * curve(keys, x) + 4.0 * curve(keys, x + H) + curve(keys, x + 2.0 * H)) / 16.0
+}
+
 /// A smooth curve through points in the plane, `k` counting them.
 fn through(points: &[Vec2], k: f32) -> Vec2 {
     let n = points.len() as i32;
+    let last = (n - 1) as f32;
+    if k > last {
+        // Past the last point is the other side of the car: mirrored.
+        return through(points, 2.0 * last - k) * Vec2::new(-1.0, 1.0);
+    }
     let i = (k.floor() as i32).clamp(0, n - 2);
     let t = k - i as f32;
-    // Past the last point is the other side of the car: mirrored.
     let at = |j: i32| {
         if j < 0 {
             2.0 * points[0] - points[1]
@@ -129,6 +146,12 @@ fn through(points: &[Vec2], k: f32) -> Vec2 {
     0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - 3.0 * c + d - a) * t * t * t)
 }
 
+/// And that without its kinks.
+fn gently(points: &[Vec2], k: f32) -> Vec2 {
+    let h = 0.24f32.min(k / 2.0);
+    (through(points, k - 2.0 * h) + through(points, k + 2.0 * h) + 4.0 * (through(points, k - h) + through(points, k + h)) + 6.0 * through(points, k)) / 16.0
+}
+
 const WIDE: &[(f32, f32)] =
     &[(-2.2, 0.66), (-2.12, 0.78), (-1.95, 0.865), (-1.6, 0.915), (-1.25, 0.94), (-0.7, 0.90), (0.1, 0.88), (0.8, 0.915), (1.35, 0.965), (1.8, 0.94), (2.08, 0.88), (2.2, 0.83)];
 const SHOULDER: &[(f32, f32)] =
@@ -140,6 +163,10 @@ const ROOF: &[(f32, f32)] = &[(-0.9, 0.80), (-0.5, 1.02), (-0.12, 1.185), (0.25,
 const CABIN: &[(f32, f32)] = &[(-0.9, 0.72), (-0.4, 0.765), (0.2, 0.785), (0.8, 0.765), (1.25, 0.70), (1.85, 0.52)];
 
 const ARCH: f32 = 0.405;
+/// Half the body's length, and how round its edges are at the nose and tail.
+const HALF: f32 = 2.2;
+const NOSE_ROUND: f32 = 0.075;
+const TAIL_ROUND: f32 = 0.085;
 
 /// The wheels' places, for the surface to make room for them.
 struct Car {
@@ -167,10 +194,11 @@ impl Car {
         y
     }
 
-    /// The body's surface on the right side: `z` along it, `k` from its
-    /// lower edge (0) over the shoulder (5) to the middle of the top (7).
-    fn body(&self, z: f32, k: f32) -> Vec3 {
-        self.whole(z, self.above_arch(z, k))
+    /// The body's surface on the right side: `s` along it (as `z`, but on
+    /// round the edges at the ends), `k` from its lower edge (0) over the
+    /// shoulder (5) to the middle of the top (7).
+    fn body(&self, s: f32, k: f32) -> Vec3 {
+        bend(self.rounded(s, self.above_arch(s, k)))
     }
 
     /// Over a wheel the surface starts higher up: where `k` is on the
@@ -181,7 +209,7 @@ impl Car {
             return k;
         }
         let (mut low, mut high) = (0.0, 4.9);
-        for _ in 0..18 {
+        for _ in 0..14 {
             let mid = (low + high) / 2.0;
             if self.whole(z, mid).y < edge { low = mid } else { high = mid }
         }
@@ -189,17 +217,38 @@ impl Car {
     }
 
     /// Which way the body faces there: as if it weren't cut out.
-    fn body_normal(&self, z: f32, k: f32) -> Vec3 {
-        let k = self.above_arch(z, k);
-        slope(&|z, k| self.whole(z, k), z, k, 7.0)
+    fn body_normal(&self, s: f32, k: f32) -> Vec3 {
+        let k = self.above_arch(s, k);
+        slope(&|s, k| bend(self.rounded(s, k)), s, k, 7.0)
+    }
+
+    /// How far `s` goes at either end.
+    fn ends() -> (f32, f32) {
+        let end = |r: f32| HALF - r + r * FRAC_PI_2;
+        (-end(NOSE_ROUND), end(TAIL_ROUND))
+    }
+
+    /// The whole body, its edges at the ends rounded off.
+    fn rounded(&self, s: f32, k: f32) -> Vec3 {
+        let r = if s < 0.0 { NOSE_ROUND } else { TAIL_ROUND };
+        let past = s.abs() - (HALF - r);
+        if past <= 0.0 {
+            return self.whole(s, k);
+        }
+        let (sin, cos) = (past / r).min(FRAC_PI_2).sin_cos();
+        let z = (HALF - r + r * sin) * s.signum();
+        let p = self.whole(z, k);
+        let t = self.whole(z, (k + 0.06).min(7.0)) - self.whole(z, (k - 0.06).max(0.0));
+        let out = Vec2::new(t.y, -t.x).normalize_or(Vec2::X);
+        Vec3::new((p.x - out.x * r * (1.0 - cos)).max(0.0), p.y - out.y * r * (1.0 - cos), z)
     }
 
     /// The body before the wheel arches are cut out of it.
     fn whole(&self, z: f32, k: f32) -> Vec3 {
-        let (w, sill, shoulder, middle) = (curve(WIDE, z), curve(SILL, z), curve(SHOULDER, z), curve(MIDDLE, z));
+        let (w, sill, shoulder, middle) = (soft(WIDE, z), curve(SILL, z), soft(SHOULDER, z), soft(MIDDLE, z));
         let h = shoulder - sill;
         // A waist: the flank hollows between the wheels.
-        let waist = 0.03 * (1.0 - ((z - 0.05) / 0.85).powi(2)).max(0.0);
+        let waist = 0.034 * (1.0 - ((z - 0.05) / 0.85).powi(2)).max(0.0).powi(2);
         let points = [
             Vec2::new(w - 0.035, sill),
             Vec2::new(w - 0.006, sill + 0.10 * h),
@@ -210,18 +259,23 @@ impl Car {
             Vec2::new(w * 0.52, shoulder + (middle - shoulder) * 0.72 + 0.008),
             Vec2::new(0.0, middle),
         ];
-        let p = through(&points, k);
+        let mut p = gently(&points, k);
+        // The wings swell round the wheels.
+        for wheel in [self.front, self.rear] {
+            let off = Vec2::new(z - wheel, p.y - self.radius).length() - ARCH;
+            p.x += 0.017 * (-(off / 0.055).powi(2)).exp() * (1.0 - k / 5.0).max(0.0).sqrt();
+        }
         Vec3::new(p.x.max(0.0), p.y + self.road, z)
     }
 
     /// The cabin's surface likewise: `k` from its foot (0) over the roof's
     /// edge (2) to its middle (5).
     fn cabin(&self, z: f32, k: f32) -> Vec3 {
-        let roof = curve(ROOF, z);
+        let roof = soft(ROOF, z);
         let foot = 0.5 * (curve(SHOULDER, z) + curve(MIDDLE, z)) - 0.03;
         let h = (roof - foot).max(0.0);
         let round = (h / 0.3).min(1.0);
-        let low = curve(CABIN, z);
+        let low = soft(CABIN, z);
         let high = low - 0.19 * round;
         let points = [
             Vec2::new(low, foot),
@@ -231,9 +285,22 @@ impl Car {
             Vec2::new(high * 0.5, roof - 0.003),
             Vec2::new(0.0, roof),
         ];
-        let p = through(&points, k);
+        let p = gently(&points, k);
         Vec3::new(p.x.max(0.0), p.y + self.road, z)
     }
+}
+
+/// The ends aren't flat: seen from above the nose and the tail are bowed,
+/// and from the side the nose leans back and the tail hangs over.
+fn bend(p: Vec3) -> Vec3 {
+    let ease = |a: f32, b: f32| {
+        let t = ((p.z - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (nose, tail) = (ease(-1.70, -2.2), ease(1.80, 2.2));
+    let out = p.x * p.x / 0.7;
+    // Heights in the car's frame: the road is some 0.64 under its origin.
+    p + Vec3::Z * (nose * (0.17 * out + 0.32 * (p.y + 0.26)) + tail * (-0.11 * out + 0.20 * (p.y - 0.10)))
 }
 
 /// The outward direction of a surface that runs from `k` 0 to `last`.
@@ -247,24 +314,19 @@ fn slope(surface: &dyn Fn(f32, f32) -> Vec3, z: f32, k: f32, last: f32) -> Vec3 
 type Along<'a> = &'a dyn Fn(f32, f32) -> Vec3;
 
 /// Part of a surface (its points and which way it faces) on both sides of
-/// the car: `zs` along by `ks` up, lifted off by `lift`, where `wanted`.
-fn panel(shape: &mut Shape, (surface, normal): (Along, Along), zs: &[f32], ks: &[f32], lift: f32, color: Vec3, wanted: &dyn Fn(f32, f32) -> bool) {
+/// the car: `zs` along by `ks` up; `uv`: where it is in the skin's picture.
+fn panel(shape: &mut Shape, surface: Along, normal: Along, uv: &dyn Fn(f32, f32) -> Vec2, zs: &[f32], ks: &[f32]) {
+    let points: Vec<(Vec3, Vec3, Vec2)> = zs.iter().flat_map(|&z| ks.iter().map(move |&k| (surface(z, k), normal(z, k), uv(z, k)))).collect();
     for side in [1.0f32, -1.0] {
         let flip = Vec3::new(side, 1.0, 1.0);
         let first = shape.positions.len() as u32;
-        for &z in zs {
-            for &k in ks {
-                let n = normal(z, k);
-                shape.vertex((surface(z, k) + n * lift) * flip, n * flip, color, Vec2::new(z, k));
-            }
+        for &(p, n, uv) in &points {
+            shape.vertex(p * flip, n * flip, Vec3::ONE, uv);
         }
         let w = ks.len() as u32;
-        for i in 0..zs.len() - 1 {
-            for j in 0..ks.len() - 1 {
-                if !wanted((zs[i] + zs[i + 1]) / 2.0, (ks[j] + ks[j + 1]) / 2.0) {
-                    continue;
-                }
-                let a = first + i as u32 * w + j as u32;
+        for i in 0..zs.len() as u32 - 1 {
+            for j in 0..w - 1 {
+                let a = first + i * w + j;
                 let b = a + w;
                 if side > 0.0 {
                     shape.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
@@ -276,167 +338,124 @@ fn panel(shape: &mut Shape, (surface, normal): (Along, Along), zs: &[f32], ks: &
     }
 }
 
+/// Adds a shape of its own, all in one patch of the picture.
+fn attach(shape: &mut Shape, part: Shape, patch: Patch) {
+    let first = shape.positions.len() as u32;
+    let count = part.positions.len();
+    shape.positions.extend(part.positions);
+    shape.normals.extend(part.normals);
+    shape.colors.extend(std::iter::repeat_n([1.0; 4], count));
+    shape.uvs.extend(std::iter::repeat_n(patch.uv().to_array(), count));
+    shape.indices.extend(part.indices.into_iter().map(|i| i + first));
+}
+
 /// `n` steps from `a` to `b`.
 fn steps(a: f32, b: f32, n: usize) -> Vec<f32> {
     (0..=n).map(|i| a + (b - a) * i as f32 / n as f32).collect()
 }
 
-fn always(_: f32, _: f32) -> bool {
-    true
-}
+/// The body in two halves: only the rear one's lamps brighten.
+fn body(car: &Car) -> (Shape, Shape) {
+    let (mut front, mut rear) = (Shape::default(), Shape::default());
+    let (nose, tail) = Car::ends();
 
-/// The body's meshes, one per material.
-struct Parts {
-    paint: Shape,
-    glass: Shape,
-    trim: Shape,
-    head: Shape,
-    tail: Shape,
-    /// What lies in the dark: the wheel wells and the floor.
-    void: Shape,
-}
-
-fn body(spec: &CarSpec, stripes: Option<Vec3>) -> Parts {
-    let car = Car::new(spec);
-    let surface: (Along, Along) = (&|z, k| car.body(z, k), &|z, k| car.body_normal(z, k));
-    let cabin: (Along, Along) = (&|z, k| car.cabin(z, k), &|z, k| slope(&|z, k| car.cabin(z, k), z, k, 5.0));
-    let mut paint = Shape::default();
-    let (mut glass, mut trim, mut head, mut tail, mut void) = (Shape::default(), Shape::default(), Shape::default(), Shape::default(), Shape::default());
-    let (black, dark) = (srgb(0.03, 0.03, 0.035), srgb(0.07, 0.07, 0.08));
-
-    // Stations along the car, close together round the wheel arches.
-    let mut zs = steps(-2.2, 2.2, 56);
-    zs.extend(steps(-2.2, -2.0, 6));
-    zs.extend(steps(2.0, 2.2, 6));
+    // Stations along the car, close together round the wheel arches and
+    // where the ends turn.
+    let mut zs = steps(-2.1, 2.1, 60);
+    zs.extend(steps(nose, -2.1, 9));
+    zs.extend(steps(2.1, tail, 10));
     for wheel in [car.front, car.rear] {
         zs.retain(|z| (z - wheel).abs() > ARCH + 0.03);
-        for a in steps(0.0, PI, 22) {
+        for a in steps(0.0, PI, 26) {
             zs.push(wheel - ARCH * a.cos());
         }
         zs.extend([wheel - ARCH - 0.002, wheel + ARCH + 0.002]);
     }
+    zs.push(0.0);
     zs.sort_by(f32::total_cmp);
     zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    let ks = steps(0.0, 7.0, 35);
-    panel(&mut paint, surface, &zs, &ks, 0.0, Vec3::ONE, &always);
+    let ks = steps(0.0, 7.0, 42);
+    let middle = zs.iter().position(|z| z.abs() < 1e-3).unwrap_or(0);
+    let on_body = |s: f32, k: f32| skin::on_body(s, car.above_arch(s, k));
+    for (shape, zs) in [(&mut front, &zs[..=middle]), (&mut rear, &zs[middle..])] {
+        panel(shape, &|s, k| car.body(s, k), &|s, k| car.body_normal(s, k), &on_body, zs, &ks);
+    }
 
-    // The ends: flat faces closing the nose and the tail.
-    for (z, facing) in [(-2.2f32, -1.0f32), (2.2, 1.0)] {
-        let middle = Vec3::new(0.0, (car.body(z, 0.0).y + car.body(z, 7.0).y) / 2.0, z);
-        let ring: Vec<Vec3> = ks.iter().map(|&k| car.body(z, k)).chain(ks.iter().rev().map(|&k| car.body(z, k) * Vec3::new(-1.0, 1.0, 1.0))).collect();
-        let normal = Vec3::Z * facing;
-        let hub = paint.vertex(middle, normal, Vec3::ONE, Vec2::ZERO);
-        let first = paint.positions.len() as u32;
-        for p in &ring {
-            paint.vertex(*p, normal, Vec3::ONE, Vec2::ZERO);
+    // The faces that close the nose and the tail, bowed like all there.
+    for (shape, s) in [(&mut front, nose), (&mut rear, tail)] {
+        let facing = s.signum();
+        let right: Vec<Vec3> = ks.iter().map(|&k| car.rounded(s, k)).collect();
+        let ring: Vec<Vec3> = right.iter().copied().chain(right.iter().rev().map(|&p| p * Vec3::new(-1.0, 1.0, 1.0))).collect();
+        let hub = Vec3::new(0.0, (right[0].y + right[right.len() - 1].y) / 2.0, right[0].z);
+        const RINGS: usize = 7;
+        let first = shape.positions.len() as u32;
+        for r in 0..=RINGS {
+            for &p in &ring {
+                let p = hub.lerp(p, r as f32 / RINGS as f32);
+                let across = |d: Vec3| bend(p + d) - bend(p - d);
+                let normal = across(Vec3::X * 0.004).cross(across(Vec3::Y * 0.004)).normalize_or(Vec3::Z) * facing;
+                let (x, y) = (p.x, p.y - car.road);
+                shape.vertex(bend(p), normal, Vec3::ONE, if s < 0.0 { skin::on_nose(x, y) } else { skin::on_tail(x, y) });
+            }
         }
         let n = ring.len() as u32;
-        for i in 0..n {
-            let (a, b) = (first + i, first + (i + 1) % n);
-            paint.indices.extend(if facing > 0.0 { [hub, a, b] } else { [hub, b, a] });
+        for r in 0..RINGS as u32 {
+            for i in 0..n {
+                let (a, b) = (first + r * n + i, first + r * n + (i + 1) % n);
+                let (c, d) = (a + n, b + n);
+                shape.indices.extend(if facing > 0.0 { [a, c, b, b, c, d] } else { [a, b, c, b, d, c] });
+            }
         }
     }
 
-    // The cabin: glass where there are windows, black round them.
-    let mut cz = steps(-0.9, 1.85, 44);
-    cz.extend([-0.62, -0.14, -0.08, 0.40, 0.47, 0.98, 1.06, 1.52]);
-    cz.sort_by(f32::total_cmp);
-    let mut ck = steps(0.0, 5.0, 25);
-    ck.extend([0.22, 1.75, 2.3, 2.55]);
-    ck.sort_by(f32::total_cmp);
-    let screen = |z: f32, k: f32| z < -0.14 && k > 2.3;
-    let window = |z: f32, k: f32| z > -0.62 && z < 0.98 && k > 0.22 && k < 1.75 && !(0.40..0.47).contains(&z);
-    let back = |z: f32, k: f32| z > 1.06 && z < 1.52 && k > 2.55;
-    let rim = |z: f32, k: f32| {
-        !(window(z, k) || screen(z, k) || back(z, k))
-            && ((z > -0.66 && z < 1.0 && k < 1.82 && z < 0.5) || (-0.14..-0.08).contains(&z) && k > 2.3 || (0.98..1.06).contains(&z) && k > 2.55)
-    };
-    panel(&mut glass, cabin, &cz, &ck, 0.0, Vec3::ONE, &|z, k| screen(z, k) || window(z, k) || back(z, k));
-    panel(&mut trim, cabin, &cz, &ck, 0.0, black, &rim);
-    panel(&mut paint, cabin, &cz, &ck, 0.0, Vec3::ONE, &|z, k| !(screen(z, k) || window(z, k) || back(z, k) || rim(z, k)));
+    // The cabin.
+    let cabin = |z: f32, k: f32| car.cabin(z, k);
+    panel(&mut front, &cabin, &|z, k| slope(&cabin, z, k, 5.0), &skin::on_cabin, &steps(skin::CABIN_Z.0, skin::CABIN_Z.1, 56), &steps(0.0, 5.0, 30));
 
-    // Lines and openings on the body.
-    // Drawn on the uncut body, so they don't bend round the arches.
-    let whole: (Along, Along) = (&|z, k| car.whole(z, k), &|z, k| slope(&|z, k| car.whole(z, k), z, k, 7.0));
-    let mut mark = |z: (f32, f32), k: (f32, f32), color: Vec3| {
-        // Bent where the body's own faces bend, so they never cut into it.
-        let bends = |all: &[f32], (a, b): (f32, f32)| -> Vec<f32> {
-            [a].into_iter().chain(all.iter().copied().filter(|v| *v > a + 1e-3 && *v < b - 1e-3)).chain([b]).collect()
-        };
-        panel(&mut trim, whole, &bends(&zs, z), &bends(&ks, k), 0.004, color, &always);
-    };
-    for z in [-0.60, 0.56] {
-        mark((z, z + 0.012), (0.7, 5.4), black);
-    }
-    mark((-0.60, 0.572), (0.66, 0.76), black);
-    mark((0.36, 0.52), (3.75, 3.95), dark);
-    // Skirts, bumper lips, the vent behind the door and one behind the front wheel.
-    let (front, rear) = (car.front, car.rear);
-    mark((front + ARCH + 0.02, rear - ARCH - 0.02), (0.0, 0.62), dark);
-    mark((-2.19, front - ARCH - 0.02), (0.0, 0.8), dark);
-    mark((rear + ARCH + 0.02, 2.19), (0.0, 0.9), dark);
-    for k in [2.35, 2.70, 3.05] {
-        mark((0.68, 0.86), (k, k + 0.22), black);
-    }
-    mark((front + ARCH + 0.05, front + ARCH + 0.13), (1.6, 3.3), black);
-    // Bonnet: its edges, and two outlets.
-    mark((-1.92, -0.92), (5.60, 5.66), black);
-    for z in [-1.42, -1.34, -1.26] {
-        mark((z, z + 0.045), (6.05, 6.5), black);
-    }
-    // Boot lid.
-    mark((1.80, 1.818), (5.5, 7.0), black);
-
-    // Lamps: dark housings with light in them.
-    mark((-2.10, -1.76), (3.75, 5.05), black);
-    panel(&mut head, surface, &steps(-2.07, -1.84, 6), &steps(4.45, 4.78, 3), 0.007, Vec3::ONE, &always);
-    panel(&mut head, surface, &steps(-2.09, -2.045, 3), &steps(3.95, 4.7, 5), 0.007, Vec3::ONE, &always);
-    let face = |shape: &mut Shape, z: f32, x: (f32, f32), y: (f32, f32), color: Vec3| {
-        let (y0, y1) = (y.0 + car.road, y.1 + car.road);
-        let (x0, x1) = if z > 0.0 { x } else { (x.1, x.0) };
-        shape.quad([Vec3::new(x0, y0, z), Vec3::new(x1, y0, z), Vec3::new(x1, y1, z), Vec3::new(x0, y1, z)], color);
-    };
-    // The nose: a wide grille between two intakes.
-    face(&mut trim, -2.203, (-0.40, 0.40), (0.275, 0.415), black);
+    // What stands out from it: the mirrors, pipes, fins, a lip in front.
+    let (mut paint, mut matt, mut metal, mut mirror, mut pit) = (Shape::default(), Shape::default(), Shape::default(), Shape::default(), Shape::default());
+    let mut fins = Shape::default();
     for side in [-1.0f32, 1.0] {
-        face(&mut trim, -2.203, ((side * 0.44).min(side * 0.60), (side * 0.44).max(side * 0.60)), (0.275, 0.385), black);
-    }
-    for y in [0.31, 0.345, 0.38] {
-        face(&mut trim, -2.205, (-0.40, 0.40), (y, y + 0.006), srgb(0.30, 0.30, 0.32));
-    }
-    // The tail: a dark band with one long lamp, the plate, the diffuser.
-    face(&mut trim, 2.203, (-0.76, 0.76), (0.745, 0.895), black);
-    face(&mut tail, 2.206, (-0.73, 0.73), (0.855, 0.875), Vec3::ONE);
-    for side in [-1.0f32, 1.0] {
-        for (y0, y1, x0) in [(0.835, 0.855, 0.42), (0.765, 0.785, 0.48), (0.785, 0.835, 0.70)] {
-            let (a, b) = (side * x0, side * 0.73);
-            face(&mut tail, 2.206, (a.min(b), a.max(b)), (y0, y1), Vec3::ONE);
-        }
-    }
-    face(&mut trim, 2.203, (-0.805, 0.805), (0.374, 0.565), dark);
-    face(&mut trim, 2.206, (-0.26, 0.26), (0.60, 0.70), srgb(0.88, 0.88, 0.86));
-    trim.text(Transform::from_xyz(0.0, 0.65 + car.road, 2.208), "FG-H 19", 0.065, black);
-    face(&mut trim, 2.206, (-0.50, 0.50), (0.40, 0.50), black);
-    for x in [-0.44, -0.22, 0.0, 0.22, 0.44] {
-        trim.cuboid(Transform::from_xyz(x, 0.40 + car.road, 2.10), Vec3::new(0.014, 0.17, 0.26), dark);
-    }
-    for side in [-1.0f32, 1.0] {
-        let pipe = Transform::from_xyz(side * 0.57, 0.455 + car.road, 2.10).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
-        trim.round(pipe, 0.052, 0.055, 0.15, 14, srgb(0.50, 0.50, 0.52));
-        trim.round(pipe * Transform::from_xyz(0.0, 0.004, 0.0), 0.040, 0.043, 0.15, 14, black);
-        // Mirrors.
-        let at = Vec3::new(side * 0.93, 0.955 + car.road, -0.42);
+        let at = Vec3::new(side * 0.935, 0.962 + car.road, -0.43);
         let turn = Quat::from_rotation_y(side * 0.2);
-        paint.egg(Transform::from_translation(at).with_rotation(turn), Vec3::new(0.105, 0.062, 0.075), Vec3::ONE);
-        glass.cuboid(Transform::from_translation(at + turn * Vec3::Z * 0.052).with_rotation(turn), Vec3::new(0.145, 0.078, 0.02), Vec3::ONE);
-        trim.cuboid(Transform::from_xyz(side * 0.82, 0.91 + car.road, -0.42), Vec3::new(0.12, 0.03, 0.05), black);
+        paint.egg(Transform::from_translation(at).with_rotation(turn), Vec3::new(0.112, 0.066, 0.085), Vec3::ONE);
+        mirror.cuboid(Transform::from_translation(at + turn * Vec3::Z * 0.062).with_rotation(turn), Vec3::new(0.158, 0.084, 0.02), Vec3::ONE);
+        matt.cuboid(Transform::from_xyz(side * 0.83, 0.912 + car.road, -0.43).with_rotation(Quat::from_rotation_z(side * 0.35)), Vec3::new(0.14, 0.032, 0.06), Vec3::ONE);
+        for x in [0.545, 0.665] {
+            let pipe = Transform::from_xyz(side * x, 0.415 + car.road, 2.04).with_rotation(Quat::from_rotation_x(FRAC_PI_2));
+            metal.round(pipe, 0.047, 0.050, 0.15, 20, Vec3::ONE);
+            pit.round(pipe * Transform::from_xyz(0.0, 0.003, 0.0), 0.037, 0.040, 0.15, 20, Vec3::ONE);
+        }
     }
-    // A small wing lip on the tail, and a splitter under the nose.
-    trim.cuboid(Transform::from_xyz(0.0, 1.0 + car.road, 2.13).with_rotation(Quat::from_rotation_x(-0.28)), Vec3::new(1.46, 0.014, 0.15), black);
-    trim.cuboid(Transform::from_xyz(0.0, 0.165 + car.road, -2.04), Vec3::new(1.46, 0.02, 0.36), black);
+    // Under the tail the floor rises, with fins along it.
+    let floor = |x: f32, y: f32, z: f32| Vec3::new(x, y + car.road, z);
+    fins.quad([floor(-0.49, 0.19, 1.70), floor(0.49, 0.19, 1.70), floor(0.49, 0.42, 2.12), floor(-0.49, 0.42, 2.12)], Vec3::ONE);
+    let rise = Quat::from_rotation_x(-(0.23f32 / 0.42).atan());
+    for x in [-0.48, -0.29, -0.10, 0.10, 0.29, 0.48] {
+        fins.cuboid(Transform::from_translation(floor(x, 0.285, 1.93)).with_rotation(rise), Vec3::new(0.016, 0.075, 0.38), Vec3::ONE);
+    }
+    // The lip follows the nose round.
+    let mut line: Vec<Vec3> = steps(-1.70, nose, 14).into_iter().map(|s| car.rounded(s, 0.0)).collect();
+    let corner = line[line.len() - 1];
+    line.extend(steps(corner.x, 0.0, 8).into_iter().skip(1).map(|x| Vec3::new(x, corner.y, corner.z)));
+    let line: Vec<Vec3> = line.iter().copied().chain(line.iter().rev().skip(1).map(|&p| p * Vec3::new(-1.0, 1.0, 1.0))).collect();
+    let n = line.len();
+    let edge = |i: usize, out: f32, y: f32| {
+        let along = line[(i + 1).min(n - 1)] - line[i.saturating_sub(1)];
+        let away = Vec3::new(-along.z, 0.0, along.x).normalize_or(Vec3::NEG_Z);
+        let away = if away.dot(line[i].with_y(0.0)) < 0.0 { -away } else { away };
+        (bend(line[i]) + away * out).with_y(y + car.road)
+    };
+    for i in 0..n - 1 {
+        let quad = |a: (f32, f32), b: (f32, f32)| [edge(i, a.0, a.1), edge(i + 1, a.0, a.1), edge(i + 1, b.0, b.1), edge(i, b.0, b.1)];
+        matt.quad(quad((-0.03, 0.245), (0.022, 0.182)), Vec3::ONE);
+        matt.quad(quad((0.022, 0.182), (0.022, 0.160)), Vec3::ONE);
+        matt.quad(quad((0.022, 0.160), (-0.20, 0.160)), Vec3::ONE);
+    }
+
     // The floor, and the wheel wells' insides.
-    void.cuboid(Transform::from_xyz(0.0, 0.36 + car.road, 0.0), Vec3::new(1.22, 0.38, 3.9), black);
-    for wheel in [front, rear] {
+    pit.cuboid(Transform::from_xyz(0.0, 0.36 + car.road, -0.125), Vec3::new(1.22, 0.38, 3.65), Vec3::ONE);
+    for wheel in [car.front, car.rear] {
         for side in [-1.0f32, 1.0] {
             // Seen from the wheel: an arc from the floor over the top.
             let rim: Vec<Vec2> = [Vec2::new(-ARCH, 0.17)]
@@ -447,25 +466,20 @@ fn body(spec: &CarSpec, stripes: Option<Vec3>) -> Parts {
             for pair in rim.windows(2) {
                 let p = |v: Vec2, x: f32| Vec3::new(side * x, v.y + car.road, wheel + v.x);
                 let quad = [p(pair[0], 0.55), p(pair[1], 0.55), p(pair[1], 0.915), p(pair[0], 0.915)];
-                void.quad(if side > 0.0 { [quad[3], quad[2], quad[1], quad[0]] } else { quad }, black);
+                pit.quad(if side > 0.0 { [quad[3], quad[2], quad[1], quad[0]] } else { quad }, Vec3::ONE);
             }
             // And the wall behind it.
             let wall = |z: f32, y: f32| Vec3::new(side * 0.6, y + car.road, wheel + z);
             let quad = [wall(-ARCH, 0.17), wall(ARCH, 0.17), wall(ARCH, 0.74), wall(-ARCH, 0.74)];
-            void.quad(if side > 0.0 { [quad[1], quad[0], quad[3], quad[2]] } else { quad }, black);
+            pit.quad(if side > 0.0 { [quad[1], quad[0], quad[3], quad[2]] } else { quad }, Vec3::ONE);
         }
     }
-
-    if let Some(color) = stripes {
-        // Painted on, over the bonnet, the roof and the boot.
-        let mut stripe = |surface: (Along, Along), z: (f32, f32), k: (f32, f32)| {
-            panel(&mut trim, surface, &steps(z.0, z.1, 30), &steps(k.0, k.1, 3), 0.002, color, &always);
-        };
-        stripe(surface, (-2.19, -0.80), (6.62, 6.9));
-        stripe(surface, (1.66, 2.19), (6.62, 6.9));
-        stripe(cabin, (-0.08, 0.98), (4.3, 4.8));
+    for (part, patch) in [(paint, Patch::Paint), (matt, Patch::Matt), (mirror, Patch::Mirror), (pit, Patch::Pit)] {
+        attach(&mut front, part, patch);
     }
-    Parts { paint, glass, trim, head, tail, void }
+    attach(&mut rear, metal, Patch::Metal);
+    attach(&mut rear, fins, Patch::Matt);
+    (front, rear)
 }
 
 /// Turned on the wheel's axle: a profile of (radius, how far out), smooth.
@@ -492,134 +506,266 @@ fn turned(shape: &mut Shape, profile: &[(f32, f32)], out: f32, sides: u32, color
     }
 }
 
-/// A tyre and its rim, facing `out` (+1 right); and the hub behind it.
-fn wheel(radius: f32, out: f32) -> (Shape, Shape, Shape) {
+/// The parts of a wheel, facing `out` (+1 right).
+struct WheelParts {
+    tyre: Shape,
+    /// The rim's round part, the same however fast it turns.
+    barrel: Shape,
+    spokes: Shape,
+    /// What the spokes are at speed: a haze, thinner further out.
+    haze: Shape,
+    /// The brake: steers with the wheel, doesn't turn with it.
+    hub: Shape,
+}
+
+fn wheel(radius: f32, out: f32) -> WheelParts {
     let f = radius / 0.34;
     let scaled = |p: &[(f32, f32)]| p.iter().map(|&(r, x)| (r * f, x)).collect::<Vec<_>>();
-    let (mut tyre, mut rim, mut hub) = (Shape::default(), Shape::default(), Shape::default());
+    let (mut tyre, mut barrel, mut spokes, mut haze, mut hub) = (Shape::default(), Shape::default(), Shape::default(), Shape::default(), Shape::default());
     // Profiles run from the outside in, to be seen from around.
-    let rubber = srgb(0.085, 0.085, 0.09);
-    let tread = scaled(&[
-        (0.225, 0.125), (0.245, 0.136), (0.275, 0.142), (0.305, 0.138), (0.328, 0.122), (0.338, 0.095), (0.34, 0.04),
-        (0.34, -0.04), (0.338, -0.095), (0.328, -0.122), (0.305, -0.138), (0.275, -0.142), (0.225, -0.125),
-    ]);
-    turned(&mut tyre, &tread, out, 40, rubber);
-    // Grooves round the tread.
-    for x in [-0.05, 0.0, 0.05] {
-        turned(&mut tyre, &[(0.3408 * f, x + 0.006), (0.3408 * f, x - 0.006)], out, 40, srgb(0.02, 0.02, 0.02));
+    let (rubber, groove) = (srgb(0.105, 0.105, 0.11), srgb(0.045, 0.045, 0.045));
+    let flank = scaled(&[(0.222, 0.122), (0.232, 0.134), (0.243, 0.133), (0.250, 0.139), (0.275, 0.143), (0.300, 0.140), (0.306, 0.136), (0.325, 0.125), (0.336, 0.105), (0.34, 0.07)]);
+    turned(&mut tyre, &flank, out, 48, rubber);
+    let inside: Vec<_> = flank.iter().rev().map(|&(r, x)| (r, -x)).collect();
+    turned(&mut tyre, &inside, out, 48, rubber);
+    // The tread, grooves and all, as bands of one surface.
+    for (k, pair) in [0.07, 0.054, 0.042, 0.007, -0.007, -0.042, -0.054, -0.07].windows(2).enumerate() {
+        turned(&mut tyre, &scaled(&[(0.34, pair[0]), (0.34, pair[1])]), out, 48, if k % 2 == 1 { groove } else { rubber });
     }
     let metal = Vec3::ONE;
-    let mut barrel = scaled(&[(0.236, 0.131), (0.229, 0.135), (0.217, 0.120), (0.208, 0.09), (0.205, -0.11)]);
-    turned(&mut rim, &barrel, out, 40, metal * 0.45);
+    let mut ring = scaled(&[(0.238, 0.129), (0.236, 0.135), (0.229, 0.136), (0.222, 0.130), (0.217, 0.116), (0.208, 0.09), (0.205, -0.11)]);
+    turned(&mut barrel, &ring, out, 48, metal * 0.45);
     // Its inside, seen from outside the car.
-    barrel.reverse();
-    turned(&mut rim, &barrel, out, 40, metal * 0.8);
-    for s in 0..5 {
+    ring.reverse();
+    turned(&mut barrel, &ring, out, 48, metal * 0.85);
+    // Five pairs, broad at the hub, dished in, rounded over.
+    const PAIRS: u32 = 5;
+    for s in 0..PAIRS {
         for pair in [-1.0f32, 1.0] {
-            let a = TAU * s as f32 / 5.0;
-            let turn = Quat::from_rotation_x(a + pair * 0.17);
-            let at = |r: f32, x: f32, w: f32| turn * Vec3::new(out * x, r * f, w * f);
-            // Broad at the hub, dished in, a chamfer either side.
-            let (r0, r1, w0, w1) = (0.035, 0.218, 0.021, 0.015);
-            let (x0, x1, back) = (0.072, 0.112, 0.035);
-            let mut face = |c: [Vec3; 4], color: Vec3| {
-                let c = if out > 0.0 { c } else { [c[1], c[0], c[3], c[2]] };
-                rim.quad(c, color);
-            };
-            face([at(r0, x0, w0), at(r0, x0, -w0), at(r1, x1, -w1), at(r1, x1, w1)], metal);
-            face([at(r0, x0 - back, w0 * 1.5), at(r0, x0, w0), at(r1, x1, w1), at(r1, x1 - back, w1 * 1.5)], metal * 0.7);
-            face([at(r0, x0, -w0), at(r0, x0 - back, -w0 * 1.5), at(r1, x1 - back, -w1 * 1.5), at(r1, x1, -w1)], metal * 0.7);
+            let turn = Quat::from_rotation_x(TAU * s as f32 / PAIRS as f32 + pair * 0.17);
+            let first = spokes.positions.len() as u32;
+            const ALONG: u32 = 5;
+            // Across: back, edge, crown, edge, back; which way each faces.
+            const ACROSS: [(f32, f32, f32); 5] = [(1.5, -0.036, 1.0), (1.0, -0.006, 0.75), (0.0, 0.0, 0.0), (-1.0, -0.006, -0.75), (-1.5, -0.036, -1.0)];
+            for i in 0..=ALONG {
+                let t = i as f32 / ALONG as f32;
+                let (r, w) = (0.030 + 0.190 * t, 0.022 - 0.008 * t + 0.010 * (t - 0.5).max(0.0).powi(2) * 4.0);
+                let x = 0.070 + 0.046 * t * t;
+                let slope = 0.46 * t;
+                for (side, back, lean) in ACROSS {
+                    let place = turn * Vec3::new(out * (x + back), r * f, side * w * f);
+                    let normal = turn * Vec3::new(out * (1.0 - lean * lean).sqrt().max(0.12), -slope * (1.0 - lean.abs()), lean).normalize();
+                    spokes.vertex(place, normal, metal * if lean.abs() == 1.0 { 0.55 } else { 1.0 }, Vec2::ZERO);
+                }
+            }
+            for i in 0..ALONG {
+                for j in 0..4 {
+                    let a = first + i * 5 + j;
+                    let b = a + 5;
+                    spokes.indices.extend(if out > 0.0 { [a, b, a + 1, a + 1, b, b + 1] } else { [a, a + 1, b, a + 1, b + 1, b] });
+                }
+            }
         }
     }
     let axle = Quat::from_rotation_z(-out * FRAC_PI_2);
-    rim.round(Transform::from_xyz(out * 0.03, 0.0, 0.0).with_rotation(axle), 0.058 * f, 0.046 * f, 0.055, 16, metal * 0.85);
-    // Disc and caliper.
-    hub.round(Transform::from_xyz(out * 0.005, 0.0, 0.0).with_rotation(axle), 0.17 * f, 0.17 * f, 0.022, 28, srgb(0.42, 0.42, 0.44));
-    hub.round(Transform::from_xyz(out * 0.005, 0.0, 0.0).with_rotation(axle), 0.085 * f, 0.085 * f, 0.03, 16, srgb(0.10, 0.10, 0.11));
-    for k in -1..=1 {
-        let a = -FRAC_PI_2 + 0.32 * k as f32;
-        let at = Transform::from_rotation(Quat::from_rotation_x(a)) * Transform::from_xyz(out * 0.017, 0.148 * f, 0.0);
-        hub.cuboid(at, Vec3::new(0.075, 0.06 * f, 0.052 * f), srgb(0.95, 0.70, 0.05));
+    barrel.round(Transform::from_xyz(out * 0.03, 0.0, 0.0).with_rotation(axle), 0.060 * f, 0.044 * f, 0.055, 24, metal * 0.9);
+    let dish: Vec<(f32, f32)> = steps(0.225, 0.040, 8).into_iter().map(|r| (r * f, 0.068 + 0.046 * ((r - 0.030) / 0.190).powi(2))).collect();
+    turned(&mut haze, &dish, out, 48, metal * 0.85);
+    for (p, c) in haze.positions.iter().zip(&mut haze.colors) {
+        let r = Vec2::new(p[1], p[2]).length();
+        c[3] = (2.0 * PAIRS as f32 * 0.036 * f / (TAU * r)).min(0.9);
     }
-    (tyre, rim, hub)
+    // Disc and caliper.
+    hub.round(Transform::from_xyz(out * 0.005, 0.0, 0.0).with_rotation(axle), 0.172 * f, 0.172 * f, 0.022, 36, srgb(0.50, 0.50, 0.52));
+    hub.round(Transform::from_xyz(out * 0.006, 0.0, 0.0).with_rotation(axle), 0.098 * f, 0.092 * f, 0.030, 24, srgb(0.13, 0.13, 0.14));
+    let caliper = srgb(0.70, 0.05, 0.04);
+    for k in -2..=2 {
+        let a = -FRAC_PI_2 + 0.19 * k as f32;
+        let at = Transform::from_rotation(Quat::from_rotation_x(a)) * Transform::from_xyz(out * 0.017, 0.150 * f, 0.0);
+        hub.cuboid(at, Vec3::new(0.078, 0.058 * f, 0.034 * f), caliper);
+    }
+    WheelParts { tyre, barrel, spokes, haze, hub }
+}
+
+/// Spokes, seen while a wheel is slow; and their haze, once it is fast.
+#[derive(Component)]
+pub struct Spokes {
+    car: Entity,
+    index: usize,
+    haze: bool,
+}
+
+/// From here the spokes would stand still or run backwards from frame to
+/// frame, rad/s.
+const HAZY: f32 = 24.0;
+
+fn spokes_blur(cars: Query<&CarState>, mut spokes: Query<(&Spokes, &mut Visibility)>) {
+    for (Spokes { car, index, haze }, mut visible) in &mut spokes {
+        let Ok(state) = cars.get(*car) else { continue };
+        let fast = state.wheels[*index].spin_rate.abs() > HAZY;
+        visible.set_if_neq(if fast == *haze { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// What all cars of one build share.
+struct Build {
+    key: [u32; 4],
+    front: Handle<Mesh>,
+    rear: Handle<Mesh>,
+    /// Left and right: tyre, barrel, spokes, haze, hub.
+    wheels: [[Handle<Mesh>; 5]; 2],
+    skin: Skin,
+    surface: Handle<Image>,
+    glow: Handle<Image>,
+    /// The skin in the colours asked for so far.
+    colors: HashMap<[u32; 7], Handle<Image>>,
+}
+
+/// And what cars of every build do.
+struct Stuff {
+    rubber: Handle<StandardMaterial>,
+    metal: Handle<StandardMaterial>,
+    haze: Handle<StandardMaterial>,
+    brake: Handle<StandardMaterial>,
+    shade: Handle<Mesh>,
+    shade_look: Handle<Image>,
+}
+
+#[derive(Default)]
+pub struct Garage {
+    build: Option<Build>,
+    stuff: Option<Stuff>,
 }
 
 fn dress_cars(
     mut commands: Commands,
-    cars: Query<(Entity, &CarSpec, Option<&Livery>), Or<(Added<CarState>, Changed<Livery>)>>,
+    cars: Query<(Entity, &CarSpec, Option<&Livery>, Has<Player>), Or<(Added<CarState>, Changed<Livery>)>>,
+    mut garage: Local<Garage>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    for (entity, spec, livery) in &cars {
+    for (entity, spec, livery, player) in &cars {
         let livery = livery.copied().unwrap_or_default();
         // A new coat: start over.
         commands.entity(entity).despawn_related::<Children>();
+        let Garage { build, stuff } = &mut *garage;
+        let car = Car::new(spec);
+        let key = [car.front, car.rear, car.radius, car.road].map(f32::to_bits);
+        if build.as_ref().is_none_or(|b| b.key != key) {
+            let clock = std::time::Instant::now();
+            let wheels = Wheels { front: car.front, rear: car.rear, radius: car.radius, arch: ARCH };
+            // Painted in place, before the ends are bent, by height above the road.
+            let up = Vec3::Y * car.road;
+            let (skin, surface, glow) = Skin::new(|s, k| car.rounded(s, k) - up, |z, k| car.cabin(z, k) - up, wheels);
+            let (front, rear) = body(&car);
+            *build = Some(Build {
+                key,
+                front: meshes.add(front.mesh()),
+                rear: meshes.add(rear.mesh()),
+                wheels: [-1.0, 1.0].map(|out| {
+                    let w = wheel(car.radius, out);
+                    [w.tyre, w.barrel, w.spokes, w.haze, w.hub].map(|shape| meshes.add(shape.mesh()))
+                }),
+                skin,
+                surface: images.add(surface),
+                glow: images.add(glow),
+                colors: HashMap::new(),
+            });
+            if std::env::var_os("RACING_FPS").is_some() {
+                println!("a car's skin: {} ms", clock.elapsed().as_millis());
+            }
+        }
+        let Some(build) = build else { continue };
+        let stuff = stuff.get_or_insert_with(|| {
+            let rim = StandardMaterial { base_color: Color::srgb(0.66, 0.67, 0.69), metallic: 0.9, perceptual_roughness: 0.30, ..default() };
+            Stuff {
+                rubber: materials.add(StandardMaterial { perceptual_roughness: 0.82, reflectance: 0.35, ..default() }),
+                haze: materials.add(StandardMaterial { alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.45, ..rim.clone() }),
+                metal: materials.add(rim),
+                brake: materials.add(StandardMaterial { perceptual_roughness: 0.45, metallic: 0.4, ..default() }),
+                shade: meshes.add(Plane3d::default().mesh().size(2.5, 5.1)),
+                shade_look: images.add(shade_texture()),
+            }
+        });
         let linear = |c: Color| {
             let c = c.to_linear();
             Vec3::new(c.red, c.green, c.blue)
         };
-        let parts = body(spec, livery.stripes.map(linear));
-        let paint = materials.add(StandardMaterial {
-            base_color: livery.paint,
-            perceptual_roughness: 0.5,
-            metallic: 0.3,
-            clearcoat: 1.0,
-            clearcoat_perceptual_roughness: 0.06,
-            ..default()
-        });
-        let glass = materials.add(StandardMaterial { base_color: Color::srgb(0.03, 0.04, 0.05), perceptual_roughness: 0.04, reflectance: 0.75, ..default() });
-        let trim = materials.add(StandardMaterial { perceptual_roughness: 0.55, reflectance: 0.4, ..default() });
-        let head = materials.add(StandardMaterial { emissive: LinearRgba::rgb(7.0, 7.4, 8.0), ..default() });
-        let tail = materials.add(StandardMaterial { base_color: Color::srgb(0.4, 0.0, 0.0), emissive: LinearRgba::rgb(3.0, 0.04, 0.02), ..default() });
-        let void = materials.add(StandardMaterial { base_color: Color::BLACK, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
-        let rubber = materials.add(StandardMaterial { perceptual_roughness: 0.85, reflectance: 0.3, ..default() });
-        let metal = materials.add(StandardMaterial { base_color: Color::srgb(0.62, 0.63, 0.65), metallic: 0.85, perceptual_roughness: 0.32, ..default() });
+        let [front, rear, rubber, metal, brake] = if livery.ghost {
+            let air = materials.add(StandardMaterial {
+                base_color: livery.paint.with_alpha(0.22),
+                emissive: LinearRgba::rgb(0.02, 0.08, 0.12),
+                alpha_mode: AlphaMode::Blend,
+                perceptual_roughness: 0.5,
+                ..default()
+            });
+            std::array::from_fn(|_| air.clone())
+        } else {
+            let (paint, stripes) = (linear(livery.paint), livery.stripes.map(linear));
+            let s = stripes.unwrap_or(Vec3::NEG_ONE);
+            let small = !player;
+            let key = [paint.x.to_bits(), paint.y.to_bits(), paint.z.to_bits(), s.x.to_bits(), s.y.to_bits(), s.z.to_bits(), small as u32];
+            if build.colors.len() > 12 {
+                // Pictures still on a car stay, by its material.
+                build.colors.clear();
+            }
+            let colors = build.colors.entry(key).or_insert_with(|| images.add(build.skin.colors(paint, stripes, small)));
+            let lacquer = StandardMaterial {
+                base_color_texture: Some(colors.clone()),
+                metallic_roughness_texture: Some(build.surface.clone()),
+                occlusion_texture: Some(build.surface.clone()),
+                emissive_texture: Some(build.glow.clone()),
+                emissive: LinearRgba::rgb(5.0, 5.3, 5.8),
+                perceptual_roughness: 1.0,
+                metallic: 1.0,
+                // Only where the skin says so, see `shaders`.
+                clearcoat: 1.0,
+                clearcoat_perceptual_roughness: 0.05,
+                ..default()
+            };
+            let rear = StandardMaterial { emissive: tail_glow(false), ..lacquer.clone() };
+            [materials.add(lacquer), materials.add(rear), stuff.rubber.clone(), stuff.metal.clone(), stuff.brake.clone()]
+        };
+        // Its own: it fades when the car leaves the ground.
         let shade = materials.add(StandardMaterial {
             base_color: Color::BLACK,
-            base_color_texture: Some(images.add(shade_texture())),
+            base_color_texture: Some(stuff.shade_look.clone()),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             depth_bias: 60.0,
             ..default()
         });
-        if livery.ghost {
-            for handle in [&paint, &glass, &trim, &head, &tail, &void, &rubber, &metal] {
-                if let Some(mut material) = materials.get_mut(handle) {
-                    material.base_color = livery.paint.with_alpha(0.22);
-                    material.emissive = LinearRgba::rgb(0.02, 0.08, 0.12);
-                    material.alpha_mode = AlphaMode::Blend;
-                }
-            }
-        }
-        commands.entity(entity).insert((Visibility::default(), Lamps(tail.clone()))).with_children(|car| {
+        commands.entity(entity).insert((Visibility::default(), Lamps(rear.clone()))).with_children(|car| {
             car.spawn((BodyLook, Transform::default(), Visibility::default())).with_children(|look| {
-                for (shape, material) in [(parts.paint, paint), (parts.glass, glass), (parts.trim, trim.clone()), (parts.head, head), (parts.tail, tail), (parts.void, void)] {
-                    look.spawn((Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(material)));
+                for (mesh, material) in [(&build.front, front), (&build.rear, rear)] {
+                    look.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material)));
                 }
             });
             let road = spec.mount(0).y - spec.wheel_radius;
             if !livery.ghost {
-                car.spawn((
-                Underneath,
-                Mesh3d(meshes.add(Plane3d::default().mesh().size(2.5, 5.1))),
-                MeshMaterial3d(shade),
-                NotShadowCaster,
-                Transform::from_xyz(0.0, road + 0.03, 0.0),
-                ));
+                car.spawn((Underneath { down: 1.0 }, Mesh3d(stuff.shade.clone()), MeshMaterial3d(shade), NotShadowCaster, Transform::from_xyz(0.0, road + 0.03, 0.0)));
             }
             for index in 0..4 {
-                let out = if index % 2 == 0 { -1.0 } else { 1.0 };
-                let (tyre, rim, hub) = wheel(spec.wheel_radius, out);
+                let [tyre, barrel, spokes, haze, hub] = &build.wheels[index % 2];
                 let at = Transform::from_translation(spec.mount(index));
                 car.spawn((WheelLook { index, turns: true }, at, Visibility::default())).with_children(|look| {
-                    look.spawn((Mesh3d(meshes.add(tyre.mesh())), MeshMaterial3d(rubber.clone())));
-                    look.spawn((Mesh3d(meshes.add(rim.mesh())), MeshMaterial3d(metal.clone())));
+                    look.spawn((Mesh3d(tyre.clone()), MeshMaterial3d(rubber.clone())));
+                    look.spawn((Mesh3d(barrel.clone()), MeshMaterial3d(metal.clone())));
+                    look.spawn((Spokes { car: entity, index, haze: false }, Mesh3d(spokes.clone()), MeshMaterial3d(metal.clone())));
+                    if !livery.ghost {
+                        look.spawn((Spokes { car: entity, index, haze: true }, Visibility::Hidden, Mesh3d(haze.clone()), MeshMaterial3d(stuff.haze.clone()), NotShadowCaster));
+                    }
                 });
-                car.spawn((WheelLook { index, turns: false }, at, Visibility::default())).with_child((Mesh3d(meshes.add(hub.mesh())), MeshMaterial3d(trim.clone())));
+                car.spawn((WheelLook { index, turns: false }, at, Visibility::default())).with_child((Mesh3d(hub.clone()), MeshMaterial3d(brake.clone())));
             }
         });
     }
+}
+
+fn tail_glow(braking: bool) -> LinearRgba {
+    let glow = if braking { 16.0 } else { 3.2 };
+    LinearRgba::rgb(glow, 0.045 * glow, 0.03 * glow)
 }
 
 /// Dark in the middle, nothing at the edges.
@@ -670,13 +816,26 @@ fn lay_shade(cars: Query<(&CarState, &Children)>, mut shades: Query<&mut Transfo
     }
 }
 
-/// The shade belongs to the road: gone when the car leaves it.
-fn underneath(cars: Query<(&CarState, &Children)>, mut shades: Query<&mut Visibility, With<Underneath>>) {
+/// The shade belongs to the road: it fades as the car leaves it. Two wheels
+/// in the air over a kerb or a crest must not switch it off and on again.
+fn underneath(
+    time: Res<Time>,
+    cars: Query<(&CarState, &Children)>,
+    mut shades: Query<(&mut Underneath, &MeshMaterial3d<StandardMaterial>, &mut Visibility)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let k = 1.0 - (-12.0 * time.delta_secs()).exp();
     for (state, children) in &cars {
-        let down = state.wheels.iter().filter(|w| w.grounded).count() >= 3;
+        let down = state.wheels.iter().filter(|w| w.grounded).count() as f32 / 4.0;
         for child in children.iter() {
-            if let Ok(mut visible) = shades.get_mut(child) {
-                visible.set_if_neq(if down { Visibility::Inherited } else { Visibility::Hidden });
+            let Ok((mut shade, look, mut visible)) = shades.get_mut(child) else { continue };
+            let level = |v: f32| (v * 16.0).round();
+            let before = level(shade.down);
+            shade.down += (down - shade.down) * k;
+            let now = level(shade.down);
+            if now != before && let Some(mut look) = materials.get_mut(&look.0) {
+                look.base_color = Color::BLACK.with_alpha(now / 16.0);
+                visible.set_if_neq(if now > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
             }
         }
     }
@@ -684,10 +843,11 @@ fn underneath(cars: Query<(&CarState, &Children)>, mut shades: Query<&mut Visibi
 
 fn brake_lamps(cars: Query<(&CarState, &Lamps)>, mut materials: ResMut<Assets<StandardMaterial>>) {
     for (state, lamps) in &cars {
-        let glow = if state.brake > 0.05 { 16.0 } else { 3.0 };
-        let on = materials.get(&lamps.0).is_some_and(|m| m.emissive.red == glow);
-        if !on && let Some(mut material) = materials.get_mut(&lamps.0) {
-            material.emissive = LinearRgba::rgb(glow, 0.013 * glow, 0.007 * glow);
+        let glow = tail_glow(state.brake > 0.05);
+        // (A ghost has no lamps.)
+        let change = materials.get(&lamps.0).is_some_and(|m| m.emissive_texture.is_some() && m.emissive != glow);
+        if change && let Some(mut material) = materials.get_mut(&lamps.0) {
+            material.emissive = glow;
         }
     }
 }

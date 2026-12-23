@@ -87,6 +87,44 @@ pub fn tiling(size: usize, srgb: bool, mut pixel: impl FnMut(usize, usize) -> [f
     image
 }
 
+/// A picture that doesn't repeat, sides powers of two, and its mip chain.
+pub fn picture(wide: usize, high: usize, srgb: bool, mut level: Vec<[f32; 4]>) -> Image {
+    let (mut w, mut h) = (wide, high);
+    let mut data = Vec::with_capacity(wide * high * 6);
+    let mut levels = 0;
+    loop {
+        data.extend(level.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+        levels += 1;
+        if w.min(h) == 1 {
+            break;
+        }
+        let half = w / 2;
+        level = (0..half * (h / 2))
+            .map(|i| {
+                let k = 2 * (i / half) * w + 2 * (i % half);
+                std::array::from_fn(|c| (level[k][c] + level[k + 1][c] + level[k + w][c] + level[k + w + 1][c]) / 4.0)
+            })
+            .collect();
+        (w, h) = (half, h / 2);
+    }
+    let mut image = Image::new_uninit(
+        Extent3d { width: wide as u32, height: high as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm },
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
+}
+
 /// An image with holes, sides powers of two, and its mip chain. Halving
 /// thins out whatever is finer than a pixel, so each level's cover is
 /// raised until as much of it is solid as in the first: leaves stay leaves

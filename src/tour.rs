@@ -197,6 +197,7 @@ fn glide(
         *transform = between(metres, u, transform.translation.y.clamp(0.3, 0.8));
         for wheel in &mut state.wheels {
             wheel.spin = SPEED * t / 0.34;
+            wheel.spin_rate = SPEED / 0.34;
         }
         state.speed = SPEED;
     }

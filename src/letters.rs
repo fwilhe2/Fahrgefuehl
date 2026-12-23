@@ -85,6 +85,28 @@ impl Shape {
     }
 }
 
+/// How much ink there is at `at` of `text` centred on nothing, `height`
+/// metres tall, y up: 0 to 1, its corners rounded off.
+pub fn ink(text: &str, at: Vec2, height: f32) -> f32 {
+    let pixel = height / 7.0;
+    let count = text.chars().count();
+    let place = Vec2::new((at.x + width(text, height) / 2.0) / pixel, (height / 2.0 - at.y) / pixel) - 0.5;
+    if place.x < -1.0 || place.y < -1.0 || place.y > 7.0 || place.x > (6 * count) as f32 {
+        return 0.0;
+    }
+    let set = |x: i32, y: i32| {
+        let inside = (0..7).contains(&y) && x >= 0 && x % 6 < 5;
+        let bits = if inside { text.chars().nth((x / 6) as usize).map_or(0, |c| glyph(c)[y as usize]) } else { 0 };
+        (bits >> (4 - (x % 6).clamp(0, 4)) & 1) as f32
+    };
+    let (x, y) = (place.x.floor(), place.y.floor());
+    let f = place - Vec2::new(x, y);
+    let (x, y) = (x as i32, y as i32);
+    let row = |y: i32| set(x, y) + (set(x + 1, y) - set(x, y)) * f.x;
+    let v = row(y) + (row(y + 1) - row(y)) * f.y;
+    ((v - 0.42) * (pixel / 0.0030).max(1.0) + 0.5).clamp(0.0, 1.0)
+}
+
 /// `text` as white dots on nothing, like a scoreboard: for the HUD to tint
 /// and scale.
 pub fn image(text: &str) -> Image {

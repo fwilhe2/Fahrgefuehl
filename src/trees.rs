@@ -348,7 +348,7 @@ const BROAD: i32 = 4;
 const FIRS: i32 = 4;
 const PICTURE: usize = 256;
 /// Half as wide, and as high, as a picture shows of a tree one high.
-const FRAME: (f32, f32) = (0.47, 1.06);
+const FRAME: (f32, f32) = (0.53, 1.08);
 /// The height of the trees that were drawn, m.
 const DRAWN: f32 = 11.0;
 

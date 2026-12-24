@@ -196,3 +196,32 @@ fn get_cascade_index(light_id: u32, view_z: f32) -> u32 {
 ====
     out.view_target = vec4(current_color, 1.0);
 @@
+
+// Smoke that stands in the road or in a car would end there in a hard line: it
+// thins out before, over a third of its size (see `particles.rs`).
+@@ embedded://bevy_pbr/render/pbr.wesl
+@if(VISIBILITY_RANGE_DITHER)
+import package::render::pbr_functions::visibility_range_dither;
+====
+@if(VISIBILITY_RANGE_DITHER)
+import package::render::pbr_functions::visibility_range_dither;
+
+@if(THINS_OUT)
+import package::prepass::utils::prepass_depth;
+@if(THINS_OUT)
+import package::render::view_transformations::depth_ndc_to_view_z;
+@@
+
+@@ embedded://bevy_pbr/render/pbr.wesl
+        out.color = pbr_input.material.base_color;
+    }
+====
+        out.color = pbr_input.material.base_color;
+    }
+
+@if(!PREPASS_PIPELINE && THINS_OUT) {
+    let size = length(dpdx(in.world_position.xyz)) / max(length(dpdx(in.uv)), 0.000001);
+    let room = depth_ndc_to_view_z(in.position.z) - depth_ndc_to_view_z(max(prepass_depth(in.position, 0u), 0.000001));
+    out.color.a *= saturate(room / clamp(0.33 * size, 0.005, 0.7));
+}
+@@

@@ -40,7 +40,7 @@ struct Particle {
     turn: f32,
 }
 
-const MOST: usize = 700;
+const MOST: usize = 900;
 
 #[derive(Resource, Default)]
 pub struct Particles {
@@ -85,7 +85,8 @@ pub fn turn(world: &mut World, place: impl Fn(Vec3) -> Vec3, by: Quat) {
 /// Where pictures are smoothed by the ones before (at low quality), what flies
 /// about is hardly seen: it is somewhere else each time, and doesn't say so. It
 /// leaves a mark where it is, in the picture's alpha, which nothing else needs:
-/// there the new picture counts (see `changes.wesl`).
+/// there the new picture counts (see `changes.wesl`). And it ends softly where
+/// something solid is.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
 struct Fresh {}
 
@@ -93,7 +94,13 @@ type Flying = ExtendedMaterial<StandardMaterial, Fresh>;
 
 impl MaterialExtension for Fresh {
     fn specialize(_: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let Some(fragment) = descriptor.fragment.as_mut().filter(|_| key.mesh_key.contains(MeshPipelineKey::TEMPORAL_JITTER)) else { return Ok(()) };
+        let Some(fragment) = descriptor.fragment.as_mut() else { return Ok(()) };
+        if key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
+            fragment.shader_defs.push("THINS_OUT".into());
+        }
+        if !key.mesh_key.contains(MeshPipelineKey::TEMPORAL_JITTER) {
+            return Ok(());
+        }
         fragment.shader_defs.push("LEAVES_A_MARK".into());
         let added = key.mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
         for blend in fragment.targets.iter_mut().flatten().filter_map(|t| t.blend.as_mut()) {

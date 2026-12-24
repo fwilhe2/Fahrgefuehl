@@ -336,11 +336,8 @@ pub fn pick(
             picker.at = to.unwrap_or(if firsts.is_empty() { (at as i32 + 8 * by).clamp(0, n as i32 - 1) as usize } else if by > 0 { 0 } else { n - 1 });
             picker.follow(n);
         }
-        if asked.wheel != 0 {
-            picker.roll(3 * asked.wheel, n);
-        }
     }
-    if (asked.moved || asked.click) && let Some(cursor) = asked.cursor {
+    if (asked.moved || asked.click || asked.wheel != 0) && let Some(cursor) = asked.cursor {
         let spot = under(cursor, &spots);
         if let Some(Spot::Entry(k)) = spot {
             picker.at = k.min(n.saturating_sub(1));
@@ -356,6 +353,10 @@ pub fn pick(
                 Some(Spot::Inside) | None => {}
             }
         }
+    }
+    // After looking what is under the pointer: that was before it moved on.
+    if asked.wheel != 0 && !asked.click && n > 0 {
+        picker.roll(3 * asked.wheel, n);
     }
     asked.heard();
     if take && let Some((k, _)) = all.get(picker.at) {
@@ -402,12 +403,12 @@ fn draw(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
         ))
         .with_children(|root| {
-            root.spawn((Spot::Inside, Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(16.0)), width: px(660.0), border_radius: BorderRadius::all(px(8.0)), ..default() }, BackgroundColor(SOLID))).with_children(|panel| {
+            root.spawn((Spot::Inside, Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(16.0)), width: px(660.0), border_radius: BorderRadius::all(px(8.0)), ..default() }, BackgroundColor(SOLID.with_alpha(0.98)))).with_children(|panel| {
                 panel.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, margin: UiRect::axes(px(12.0), px(2.0)), ..default() }).with_children(|head| {
                     head.spawn(text(26.0, Color::WHITE, list.title().into()));
                     head.spawn((Spot::Leave, Node { padding: UiRect::axes(px(10.0), px(3.0)), border_radius: round, ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.10)))).with_child(text(18.0, UI_DIM, "×".into()));
                 });
-                let typed = if picker.typed.is_empty() { ("type to search".to_string(), UI_DIM.with_alpha(0.45)) } else { (format!("{}_", picker.typed.to_uppercase()), BLUE) };
+                let typed = if picker.typed.is_empty() { (if matches!(asked.hand, Hand::Pad(_)) { " " } else { "type to search" }.to_string(), UI_DIM.with_alpha(0.45)) } else { (format!("{}_", picker.typed.to_uppercase()), BLUE) };
                 panel.spawn((text(18.0, typed.1, typed.0), Node { margin: UiRect::axes(px(12.0), px(4.0)), ..default() }));
                 if !firsts.is_empty() {
                     let here = firsts.iter().rposition(|f| f.1 <= picker.at);
@@ -515,5 +516,25 @@ mod tests {
         assert_eq!((picker.at, picker.top), (15, 13));
         picker.roll(-90, 40);
         assert_eq!((picker.at, picker.top), (2, 0));
+    }
+
+    /// Even when the mouse moves while its wheel turns.
+    #[test]
+    fn the_wheel_picks_what_is_under_the_pointer() {
+        for (moved, click, end) in [(false, false, (8, 3)), (true, false, (8, 3)), (true, true, (5, 0))] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins).add_message::<KeyboardInput>().add_systems(Update, pick);
+            app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<Key>>().init_resource::<Navi>().init_resource::<Tempomat>();
+            app.insert_resource(Game::default()).insert_resource(Picker { open: Some(List::Goal), ..default() });
+            let mut asked = Asked::default();
+            (asked.wheel, asked.moved, asked.click, asked.cursor) = (1, moved, click, Some(Vec2::new(301.0, 202.0)));
+            app.insert_resource(asked);
+            app.world_mut().spawn((Spot::Entry(5), ComputedNode { size: Vec2::splat(20.0), ..default() }, UiGlobalTransform::from_xy(300.0, 200.0)));
+            app.update();
+            let picker = app.world().resource::<Picker>();
+            assert_eq!((picker.at, picker.top), end);
+            // A click takes what was seen, and that is it.
+            assert_eq!(picker.open.is_none(), click);
+        }
     }
 }

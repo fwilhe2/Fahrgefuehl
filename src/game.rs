@@ -270,10 +270,10 @@ const PAUSE_AUTOBAHN: &[Item] = &[Item::Resume, Item::Restart, Item::To, Item::T
 const ABOUT: &[Item] = &[Item::Back];
 
 const KEYS: &str = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back\n\
-                    R: back on the road     Esc: pause     F or pad X: jump     V: ball camera (stadium)\n\
+                    R: back on the road, repaired     Esc: pause     F or pad X: jump     V: ball camera (stadium)\n\
                     Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
                     Drifting and slipstreaming fill the boost.     H or pad right: next handling\n\
-                    Autobahn: N or pad Select: navigation     X or pad left: tempomat     + and - or pad up and down: its speed\n\
+                    Autobahn: N or press the left stick: navigation     X or pad left: tempomat     + and - or pad up and down: its speed\n\
                     F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
 
 /// Whose work is in this.

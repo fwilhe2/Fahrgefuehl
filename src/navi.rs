@@ -309,7 +309,7 @@ pub fn pick(
     if !picker.open {
         picker.busy = false;
         typed.clear();
-        if game.mode == Mode::Autobahn && !game.paused && !game.results && (keys.just_pressed(KeyCode::KeyN) || pad(GamepadButton::Select)) {
+        if game.mode == Mode::Autobahn && !game.paused && !game.results && (keys.just_pressed(KeyCode::KeyN) || pad(GamepadButton::LeftThumb)) {
             picker.show(navi.goal.as_deref());
             picker.busy = true;
             clock.pause();

@@ -139,13 +139,14 @@ fn toggles(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, game: Res<Gam
     }
 }
 
-/// `RACING_EYE=x,y,z,x,y,z`: a camera that stands there and looks there.
-pub struct Fixed(Option<(Vec3, Vec3)>);
+/// `RACING_EYE=x,y,z,x,y,z`: a camera that stands there and looks there; with
+/// `x,y,z` only it goes along with the car, there from it, and looks at it.
+pub struct Fixed(Option<(Vec3, Option<Vec3>)>);
 
 impl Default for Fixed {
     fn default() -> Self {
         let numbers: Vec<f32> = std::env::var("RACING_EYE").unwrap_or_default().split(',').filter_map(|n| n.trim().parse().ok()).collect();
-        Self((numbers.len() == 6).then(|| (Vec3::from_slice(&numbers), Vec3::from_slice(&numbers[3..]))))
+        Self(matches!(numbers.len(), 3 | 6).then(|| (Vec3::from_slice(&numbers), numbers.get(3..6).map(Vec3::from_slice))))
     }
 }
 
@@ -274,6 +275,7 @@ pub fn chase(
         cam_tf.look_at(look + Vec3::Y * 0.4 * (1.0 - t), Vec3::Y);
     }
     if let Some((eye, look)) = fixed.0 {
+        let (eye, look) = look.map_or_else(|| (car_tf.transform_point(eye), car_pos), |look| (eye, look));
         *cam_tf = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         fov = 62.0;
     }

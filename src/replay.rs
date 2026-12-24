@@ -16,6 +16,7 @@ use crate::{
     car::{CarInput, CarState, PHYSICS_HZ, drive, reset_cars},
     circuit::LapTimer,
     controls::Player,
+    damage::Damage,
 };
 
 pub const REPLAY_DIR: &str = "replays";
@@ -39,6 +40,9 @@ pub struct Recording {
     pub boosts: Vec<(u32, bool)>,
     #[serde(default)]
     pub charge: f32,
+    /// How damaged the car was, if it was.
+    #[serde(default)]
+    pub wear: Option<[f32; 3]>,
 }
 
 impl Recording {
@@ -79,13 +83,14 @@ impl Recording {
     }
 
     /// Puts a car where the recording starts.
-    pub fn place(&self, pos: &mut Position, rot: &mut Rotation, lin: &mut LinearVelocity, ang: &mut AngularVelocity, state: &mut CarState) {
+    pub fn place(&self, pos: &mut Position, rot: &mut Rotation, lin: &mut LinearVelocity, ang: &mut AngularVelocity, state: &mut CarState, damage: &mut Damage) {
         pos.0 = Vec3::from_array(self.position);
         rot.0 = Quat::from_array(self.rotation).normalize();
         lin.0 = Vec3::from_array(self.velocity);
         ang.0 = Vec3::from_array(self.spin);
         *state = CarState::default();
         state.boost = self.charge;
+        *damage = Damage::worn(self.wear.unwrap_or([1.0, 0.0, 0.0]), damage.version + 1);
     }
 }
 
@@ -119,7 +124,7 @@ impl Plugin for ReplayPlugin {
     }
 }
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&Position, &Rotation, &LinearVelocity, &AngularVelocity, &CarState), With<Player>>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&Position, &Rotation, &LinearVelocity, &AngularVelocity, &CarState, &Damage), With<Player>>) {
     if keys.just_pressed(KeyCode::F5) {
         if let Some(recording) = tape.recording.take() {
             match recording.save() {
@@ -128,7 +133,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&P
             }
             tape.last = Some(recording);
         } else {
-            let (pos, rot, lin, ang, state) = *car;
+            let (pos, rot, lin, ang, state, damage) = *car;
             tape.playing = None;
             tape.recording = Some(Recording {
                 hz: PHYSICS_HZ,
@@ -137,6 +142,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&P
                 velocity: lin.0.to_array(),
                 spin: ang.0.to_array(),
                 charge: state.boost,
+                wear: Some(damage.wear()),
                 ..default()
             });
         }
@@ -154,11 +160,11 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut tape: ResMut<Tape>, car: Single<(&P
 fn tape_step(
     mut tape: ResMut<Tape>,
     mut cars: Query<
-        (&mut CarInput, &mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut Transform, Option<&mut LapTimer>),
+        (&mut CarInput, &mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut Damage, &mut Transform, Option<&mut LapTimer>),
         With<Player>,
     >,
 ) {
-    let Ok((mut input, mut pos, mut rot, mut lin, mut ang, mut state, mut transform, timer)) = cars.single_mut() else { return };
+    let Ok((mut input, mut pos, mut rot, mut lin, mut ang, mut state, mut damage, mut transform, timer)) = cars.single_mut() else { return };
     let tape = &mut *tape;
     if let Some(recording) = &mut tape.recording {
         recording.push(&input);
@@ -166,7 +172,7 @@ fn tape_step(
     if tape.rewind {
         tape.rewind = false;
         if let Some((recording, _)) = &tape.playing {
-            recording.place(&mut pos, &mut rot, &mut lin, &mut ang, &mut state);
+            recording.place(&mut pos, &mut rot, &mut lin, &mut ang, &mut state, &mut damage);
             // A car spawned this frame has its Transform copied over its
             // Position by the physics: move both.
             transform.translation = pos.0;

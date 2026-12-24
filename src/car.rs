@@ -18,7 +18,7 @@ use avian3d::{dynamics::rigid_body::forces::ForcesItem, prelude::*};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::textures::noise;
+use crate::{damage::Damage, textures::noise};
 
 /// Physics rate, Hz.
 pub const PHYSICS_HZ: f64 = 120.0;
@@ -510,6 +510,10 @@ pub struct CarState {
     pub boost: f32,
     pub boosting: bool,
     pub draft: f32,
+    /// What damage leaves of the engine, 0 to 1, and how far a bent axle
+    /// steers by itself, rad, to the right (set by `damage`).
+    pub power: f32,
+    pub pull: f32,
 }
 
 impl CarState {
@@ -550,6 +554,8 @@ impl Default for CarState {
             boost: 0.3,
             boosting: false,
             draft: 0.0,
+            power: 1.0,
+            pull: 0.0,
         }
     }
 }
@@ -572,6 +578,7 @@ pub fn car_bundle(spec: CarSpec, pose: Transform) -> impl Bundle {
         pose,
         CarState::default(),
         CarInput::default(),
+        Damage::default(),
         spec,
     )
 }
@@ -660,6 +667,8 @@ pub fn drive(
 
         // Gearbox and pedals.
         let (throttle, brake) = gearbox(spec, input, state, dt);
+        // A dead engine drags.
+        let (throttle, brake) = if state.power > 0.0 { (throttle * state.power, brake) } else { (0.0, brake.max(0.3)) };
         state.throttle = throttle;
         state.brake = brake;
 
@@ -672,7 +681,7 @@ pub fn drive(
         let (asked, asked_yaw) = spec.steer_for(state.steer, v_forward);
         let assist = if v_forward > 0.0 { spec.countersteer * state.body_slip } else { 0.0 };
         let full = spec.steer_lock_deg.to_radians();
-        let steer = (asked + assist).clamp(-full, full);
+        let steer = (asked + assist + state.pull * (v_forward / 10.0).clamp(-1.0, 1.0)).clamp(-full, full);
 
         // Handbrake: rear side grip drops while held and comes back slowly.
         if input.handbrake > 0.5 {
@@ -858,6 +867,7 @@ pub fn drive(
         let wheel_rpm = (wheel_speed / spec.wheel_radius * ratio).abs() * 60.0 / TAU;
         let clutch = spec.idle_rpm + throttle * 1500.0;
         let target = wheel_rpm.max(clutch.min(spec.redline_rpm));
+        let target = if state.power > 0.0 { target } else { 0.0 };
         state.rpm += (target - state.rpm) * (dt * 20.0).min(1.0);
 
         // Aero and extra gravity.
@@ -866,7 +876,7 @@ pub fn drive(
 
         // Boost: earned by sliding and by following closely, spent as push.
         let on_road = state.wheels.iter().filter(|w| w.grounded).count() >= 2;
-        state.boosting = input.boost > 0.5 && state.boost > 0.0 && v_forward > 2.0 && on_road;
+        state.boosting = input.boost > 0.5 && state.boost > 0.0 && v_forward > 2.0 && on_road && state.power > 0.3;
         if state.boosting {
             state.boost = (state.boost - dt / spec.boost_time.max(0.1)).max(0.0);
             forces.apply_force(forward * spec.boost_push * spec.mass);

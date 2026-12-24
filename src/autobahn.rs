@@ -28,6 +28,7 @@ use crate::{
     circuit::steer_to,
     controls::{Bot, Player},
     country::{self, Country, Growing, country},
+    damage::{self, Damage},
     game::{Banner, Game, Mode},
     hud::{Notes, OnMap},
     juice,
@@ -1676,6 +1677,34 @@ struct Traffic {
     ahead: bool,
 }
 
+/// Its colour, of [`COLORS`].
+#[derive(Component)]
+struct Coat(usize);
+
+/// Which of its damages its shape shows.
+#[derive(Component)]
+struct Bent(u32);
+
+/// Those who were hit look it; and a burnt one has no lights.
+fn crumple(mut commands: Commands, meshes: Option<ResMut<Assets<Mesh>>>, mut cars: Query<(&Traffic, &Coat, &Damage, &mut Bent, &mut Mesh3d, Option<&Children>)>) {
+    let Some(mut meshes) = meshes else { return };
+    for (car, coat, damage, mut bent, mut mesh, children) in &mut cars {
+        if bent.0 == damage.version {
+            continue;
+        }
+        bent.0 = damage.version;
+        let (r, g, b) = COLORS[coat.0];
+        let mut shape = Shape::default();
+        vehicle(&mut shape, Transform::from_xyz(0.0, -car.kind.size().y / 2.0 - CLEAR, 0.0), car.kind, srgb(r, g, b));
+        mesh.0 = meshes.add(damage.bent(&damage::finer(&shape, 0.5)).mesh());
+        if damage.burnt {
+            for child in children.into_iter().flatten() {
+                commands.entity(*child).despawn();
+            }
+        }
+    }
+}
+
 /// What came of the drive so far.
 #[derive(Resource, Default)]
 struct Trip {
@@ -1725,6 +1754,7 @@ impl Plugin for AutobahnPlugin {
             .add_systems(FixedPostUpdate, (cross, recentre).chain().before(PhysicsSystems::First))
             .add_systems(PostUpdate, stream.before(TransformSystems::Propagate))
             .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again, dry_inside, lights).run_if(resource_exists::<Weather>).before(TransformSystems::Propagate).after(stream))
+            .add_systems(Update, crumple.run_if(resource_exists::<Road>))
             .add_systems(Update, notes.run_if(resource_exists::<Road>.and_then(resource_exists::<Game>)));
     }
 }
@@ -1954,7 +1984,7 @@ fn populate(
                 // Vans are often white, trucks any colour.
                 let color = if kind == Kind::Van && trip.random() < 0.6 { 5 } else { (trip.random() * (COLORS.len() as f32 - 0.01)) as usize };
                 let k = KINDS.iter().position(|k| *k == kind).unwrap();
-                car.insert((Mesh3d(looks.cars[k * COLORS.len() + color].clone()), MeshMaterial3d(looks.lacquer.clone()), Visibility::default()));
+                car.insert((Coat(color), Mesh3d(looks.cars[k * COLORS.len() + color].clone()), MeshMaterial3d(looks.lacquer.clone()), Visibility::default()));
                 car.with_child((ByNight, Mesh3d(looks.beams[k].clone()), MeshMaterial3d(looks.shine.clone()), NotShadowCaster, Visibility::Hidden));
             }
         }
@@ -2041,7 +2071,7 @@ fn traffic(
     let mut seen: Vec<Seen> = Vec::with_capacity(WITH + AGAINST + 1);
     seen.push(Seen { entity: None, t: my_t, u: my_u, to: my_u, speed: my_speed, half: 2.2 });
     let mut draft = 0.0f32;
-    for (entity, mut car, pos, _, velocity, _, mut gravity) in &mut others {
+    for (entity, mut car, pos, rotation, velocity, _, mut gravity) in &mut others {
         // Something took it off its course: from now on it only slides.
         if !car.wrecked && car.given.is_some_and(|given| given.distance(velocity.0) > 1.2) {
             car.wrecked = true;
@@ -2049,7 +2079,13 @@ fn traffic(
                 println!("wreck: {:?} t {:.0} u {:.2} lane {} way {} {:.0} m/s, given {:.1}, is {:.1}, at {:.1}", car.kind, car.t, car.u, car.lane, car.way, car.speed, car.given.unwrap(), velocity.0, pos.0);
             }
             gravity.0 = 1.3;
-            commands.entity(entity).insert((LinearDamping(0.5), AngularDamping(0.8)));
+            // Where on its box it was hit, by which way that pushed it.
+            let pushed = rotation.0.inverse() * (velocity.0 - car.given.unwrap());
+            let (toward, half) = (pushed.normalize_or(Vec3::Y), car.kind.size() / 2.0);
+            let at = -toward / (toward.abs() / half).max_element();
+            let mut damage = Damage::of(2.0);
+            damage.hit(at, toward, pushed.length(), true);
+            commands.entity(entity).insert((LinearDamping(0.5), AngularDamping(0.8), damage, Bent(0)));
             if pos.0.distance(player.0.0) < 6.0 + car.kind.size().z {
                 let hard = car.given.unwrap().distance(velocity.0) * (car.kind.mass() / 1400.0).min(3.0);
                 player.2.wall_hits += 1;

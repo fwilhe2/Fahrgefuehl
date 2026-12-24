@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Shape {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -23,6 +23,7 @@ pub struct Shape {
 }
 
 /// A window, or a lamp of some colour.
+#[derive(Clone)]
 pub struct Pane {
     pub at: Transform,
     pub size: Vec3,

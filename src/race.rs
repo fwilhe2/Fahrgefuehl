@@ -14,6 +14,7 @@ use crate::{
     car::{CarInput, CarSpec, CarState, RoadGrip, car_bundle, drive, reset_cars},
     circuit::{Aim, Circuit, LapTimer, STEP, WIDTH, pilot},
     controls::Player,
+    damage::Damage,
 };
 
 /// Seconds from the grid to green.
@@ -186,7 +187,7 @@ pub fn place(world: &mut World, car: Entity, pose: Transform) {
     if let Some(mut rot) = car.get_mut::<Rotation>() {
         rot.0 = pose.rotation;
     }
-    car.insert((pose, LinearVelocity::ZERO, AngularVelocity::ZERO, CarState::default(), CarInput::default(), LapTimer::default()));
+    car.insert((pose, LinearVelocity::ZERO, AngularVelocity::ZERO, CarState::default(), CarInput::default(), Damage::default(), LapTimer::default()));
 }
 
 fn hold_on_grid(time: Res<Time>, mut race: ResMut<Race>, mut cars: Query<(&mut CarInput, &mut LinearVelocity), With<Racer>>) {

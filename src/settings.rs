@@ -123,7 +123,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_DAMAGE", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
 fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, navi: Res<Navi>, mut last: Local<Option<Saved>>) {

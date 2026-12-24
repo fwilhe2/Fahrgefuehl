@@ -656,9 +656,9 @@ pub fn replay(spec: &CarSpec, path: &std::path::Path) {
     let mut sim = Sim::with(spec, 0.0, Transform::default(), true, Some(Circuit::build()));
     {
         let world = sim.app.world_mut();
-        let mut q = world.query::<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState)>();
-        let (mut pos, mut rot, mut lin, mut ang, mut state) = q.get_mut(world, sim.car).unwrap();
-        recording.place(&mut pos, &mut rot, &mut lin, &mut ang, &mut state);
+        let mut q = world.query::<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut crate::damage::Damage)>();
+        let (mut pos, mut rot, mut lin, mut ang, mut state, mut damage) = q.get_mut(world, sim.car).unwrap();
+        recording.place(&mut pos, &mut rot, &mut lin, &mut ang, &mut state, &mut damage);
     }
     println!("replay {}: {:.1} s", path.display(), recording.steps as f64 / recording.hz);
     let (mut slip, mut top, mut walls, mut on_wall) = (0.0f32, 0.0f32, 0, false);

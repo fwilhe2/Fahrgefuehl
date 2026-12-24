@@ -614,20 +614,21 @@ pub fn pilot(circuit: &Circuit, spec: &CarSpec, state: &CarState, pos: Vec3, rot
 pub fn switch_ground(
     keys: Res<ButtonInput<KeyCode>>,
     circuit: Option<Res<Circuit>>,
-    mut cars: Query<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut LapTimer), With<Player>>,
+    mut cars: Query<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarState, &mut crate::damage::Damage, &mut LapTimer), With<Player>>,
 ) {
     // The proving ground lies beside the first circuit only.
     let Some(circuit) = circuit.filter(|c| c.track.key == TRACKS[0].key) else { return };
     if !keys.just_pressed(KeyCode::KeyT) {
         return;
     }
-    for (mut pos, mut rot, mut lin, mut ang, mut state, mut timer) in &mut cars {
+    for (mut pos, mut rot, mut lin, mut ang, mut state, mut damage, mut timer) in &mut cars {
         let to = if timer.at.is_some() { Transform::from_xyz(0.0, 0.8, 0.0) } else { circuit.grid() };
         pos.0 = to.translation;
         rot.0 = to.rotation;
         lin.0 = Vec3::ZERO;
         ang.0 = Vec3::ZERO;
         *state = CarState::default();
+        *damage = default();
         *timer = LapTimer::default();
     }
 }

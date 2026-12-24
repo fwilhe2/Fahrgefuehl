@@ -8,6 +8,7 @@
 use std::{
     collections::HashMap,
     f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::Arc,
 };
 
 use bevy::{light::NotShadowCaster, prelude::*};
@@ -15,6 +16,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use crate::{
     car::{CarSpec, CarState},
     controls::Player,
+    damage::Damage,
     shapes::{Shape, srgb},
     skin::{self, Patch, Skin, Wheels},
     weather::Weather,
@@ -63,35 +65,54 @@ pub struct BodyworkPlugin;
 
 impl Plugin for BodyworkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_cars, brake_lamps, underneath, headlights, spokes_blur))
+        app.add_systems(Update, ((dress_cars, crumple).chain(), brake_lamps, underneath, headlights, spokes_blur))
             .add_systems(PostUpdate, (place_wheels, lay_shade).before(TransformSystems::Propagate));
     }
 }
 
-/// The beams on the road ahead of the player's car, when it is not day.
+/// The beams on the road ahead of the player's car, when it is not day: left
+/// or right.
 #[derive(Component)]
-struct Beam;
+struct Beam(f32);
+
+/// Where the lamps are: x to either side.
+const FRONT_LAMP: Vec3 = Vec3::new(0.66, 0.05, -2.1);
+const REAR_LAMP: Vec3 = Vec3::new(0.66, 0.18, 2.1);
+
+/// Half of a car's body, as it left the factory.
+#[derive(Component)]
+struct Shell {
+    car: Entity,
+    rear: bool,
+    shape: Arc<Shape>,
+    mesh: Handle<Mesh>,
+    /// The damage it shows.
+    shown: (u32, usize, bool),
+}
 
 fn headlights(
     mut commands: Commands,
     weather: Res<Weather>,
     cars: Query<Entity, With<Player>>,
-    mut beams: Query<(&ChildOf, &mut SpotLight), With<Beam>>,
+    damages: Query<&Damage>,
+    mut beams: Query<(&ChildOf, &Beam, &mut SpotLight)>,
 ) {
     let lumens = weather.beam();
-    for (_, mut light) in &mut beams {
+    for (parent, Beam(side), mut light) in &mut beams {
+        let broken = damages.get(parent.0).is_ok_and(|d| !d.lamp(FRONT_LAMP * Vec3::new(*side, 1.0, 1.0)));
+        let lumens = if broken { 0.0 } else { lumens };
         if light.intensity != lumens {
             light.intensity = lumens;
         }
     }
     for car in &cars {
-        if beams.iter().any(|(parent, _)| parent.0 == car) {
+        if beams.iter().any(|(parent, ..)| parent.0 == car) {
             continue;
         }
         for side in [-1.0f32, 1.0] {
             let at = Transform::from_xyz(side * 0.66, 0.05, -2.25).looking_to(Vec3::new(side * 0.05, -0.042, -1.0), Vec3::Y);
             let light = SpotLight { color: Color::srgb(1.0, 0.96, 0.88), intensity: lumens, range: 60.0, outer_angle: 0.24, inner_angle: 0.0, shadow_maps_enabled: false, ..default() };
-            commands.spawn((Beam, light, at, ChildOf(car)));
+            commands.spawn((Beam(side), light, at, ChildOf(car)));
         }
     }
 }
@@ -606,8 +627,8 @@ fn spokes_blur(cars: Query<&CarState>, mut spokes: Query<(&Spokes, &mut Visibili
 /// What all cars of one build share.
 struct Build {
     key: [u32; 4],
-    front: Handle<Mesh>,
-    rear: Handle<Mesh>,
+    front: (Arc<Shape>, Handle<Mesh>),
+    rear: (Arc<Shape>, Handle<Mesh>),
     /// Left and right: tyre, barrel, spokes, haze, hub.
     wheels: [[Handle<Mesh>; 5]; 2],
     skin: Skin,
@@ -657,8 +678,8 @@ fn dress_cars(
             let (front, rear) = body(&car);
             *build = Some(Build {
                 key,
-                front: meshes.add(front.mesh()),
-                rear: meshes.add(rear.mesh()),
+                front: (Arc::new(front.clone()), meshes.add(front.mesh())),
+                rear: (Arc::new(rear.clone()), meshes.add(rear.mesh())),
                 wheels: [-1.0, 1.0].map(|out| {
                     let w = wheel(car.radius, out);
                     [w.tyre, w.barrel, w.spokes, w.haze, w.hub].map(|shape| meshes.add(shape.mesh()))
@@ -712,7 +733,7 @@ fn dress_cars(
                 metallic_roughness_texture: Some(build.surface.clone()),
                 occlusion_texture: Some(build.surface.clone()),
                 emissive_texture: Some(build.glow.clone()),
-                emissive: LinearRgba::rgb(5.0, 5.3, 5.8),
+                emissive: HEADLIGHTS,
                 perceptual_roughness: 1.0,
                 metallic: 1.0,
                 // Only where the skin says so, see `shaders`.
@@ -734,8 +755,8 @@ fn dress_cars(
         });
         commands.entity(entity).insert((Visibility::default(), Lamps(rear.clone()))).with_children(|car| {
             car.spawn((BodyLook, Transform::default(), Visibility::default())).with_children(|look| {
-                for (mesh, material) in [(&build.front, front), (&build.rear, rear)] {
-                    look.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material)));
+                for ((shape, mesh), material, rear) in [(&build.front, front, false), (&build.rear, rear, true)] {
+                    look.spawn((Shell { car: entity, rear, shape: shape.clone(), mesh: mesh.clone(), shown: (0, 0, false) }, Mesh3d(mesh.clone()), MeshMaterial3d(material)));
                 }
             });
             let road = spec.mount(0).y - spec.wheel_radius;
@@ -758,6 +779,8 @@ fn dress_cars(
         });
     }
 }
+
+const HEADLIGHTS: LinearRgba = LinearRgba::rgb(5.0, 5.3, 5.8);
 
 fn tail_glow(braking: bool) -> LinearRgba {
     let glow = if braking { 16.0 } else { 3.2 };
@@ -837,9 +860,32 @@ fn underneath(
     }
 }
 
-fn brake_lamps(cars: Query<(&CarState, &Lamps)>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    for (state, lamps) in &cars {
-        let glow = tail_glow(state.brake > 0.05);
+/// Bends the body where it was hit, or puts the new one back on.
+fn crumple(mut shells: Query<(&mut Shell, &mut Mesh3d, &MeshMaterial3d<StandardMaterial>)>, cars: Query<&Damage>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    for (mut shell, mut mesh, look) in &mut shells {
+        let Ok(damage) = cars.get(shell.car) else { continue };
+        let now = (damage.version, damage.dents.len(), damage.burnt);
+        if shell.shown == now {
+            continue;
+        }
+        shell.shown = now;
+        mesh.0 = if damage.dents.is_empty() && !damage.burnt { shell.mesh.clone() } else { meshes.add(damage.bent(&shell.shape).mesh()) };
+        if let Some(mut look) = materials.get_mut(&look.0).filter(|m| m.emissive_texture.is_some()) {
+            if !shell.rear {
+                let lamps = [-1.0, 1.0].iter().filter(|side| damage.lamp(FRONT_LAMP * Vec3::new(**side, 1.0, 1.0))).count();
+                look.emissive = HEADLIGHTS * (lamps as f32 / 2.0);
+            }
+            // Soot does not shine.
+            let shines = !damage.burnt as i32 as f32;
+            (look.clearcoat, look.metallic, look.reflectance) = (shines, shines, 0.1 + 0.4 * shines);
+        }
+    }
+}
+
+fn brake_lamps(cars: Query<(&CarState, &Lamps, Option<&Damage>)>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    for (state, lamps, damage) in &cars {
+        let whole = damage.map_or(2, |d| [-1.0, 1.0].iter().filter(|side| d.lamp(REAR_LAMP * Vec3::new(**side, 1.0, 1.0))).count());
+        let glow = tail_glow(state.brake > 0.05 && state.power > 0.0) * (whole as f32 / 2.0);
         // (A ghost has no lamps.)
         let change = materials.get(&lamps.0).is_some_and(|m| m.emissive_texture.is_some() && m.emissive != glow);
         if change && let Some(mut material) = materials.get_mut(&lamps.0) {

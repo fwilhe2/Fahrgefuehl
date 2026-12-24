@@ -71,6 +71,14 @@ The menu offers:
 
 In the stadium and the playground the car can jump, and dash in the air.
 
+**Cars break.** Every knock dents the body where it hit and costs some of
+the car's health: a lamp goes out, a bent axle pulls to one side. Then it
+steams, then it smokes and has less power, then it smokes black and
+stutters. When nothing is left it burns, and five seconds later it blows up
+and goes nowhere. `R` puts it back on the road as good as new. The rivals and
+the others on the autobahn break the same way; football only leaves dents.
+The numbers are at the top of `src/damage.rs`.
+
 **Handling**: the same car can drive four ways. `H` (or right on the
 gamepad's cross) goes to the next one at any moment, so two of them can be
 compared in the same bend; it is in the menu and the pause, too.
@@ -142,7 +150,7 @@ and run `cargo run` again.
 | Steer | A / D (arrows) | left stick |
 | Handbrake | Space | A (south) or right bumper |
 | Boost | Shift | B (east) or left bumper |
-| Back on the road | R | Y (north) or Select |
+| Back on the road, repaired | R | Y (north) or Select |
 | Pause, menu | Esc | Start |
 | Menu | arrows, Enter, mouse | D-pad or stick, A |
 | Full screen | F11 | |
@@ -152,7 +160,7 @@ and run `cargo run` again.
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Next handling | H | D-pad right |
-| Navigation: where to? (autobahn) | N | Select |
+| Navigation: where to? (autobahn) | N | left stick (press) |
 | Tempomat on and off (autobahn) | X | D-pad left |
 | …its speed, 60 to 250 km/h | + / − (or Page up / down) | D-pad up / down |
 | Tuning panel / telemetry | F1 / F2 | |
@@ -268,7 +276,8 @@ Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
 a picture of each and prints what it costs the GPU. `RACING_KM=94`
 starts that far down the autobahn, `RACING_WAY=a2` on another one (`a7-a81` is
-the first), `RACING_TO=KÖLN` with the navigation on, `RACING_HOUR=21.5` at that time, `RACING_WEATHER=rain` (`clear`,
+the first), `RACING_TO=KÖLN` with the navigation on, `RACING_HOUR=21.5` at that time, `RACING_DAMAGE=0.3` with a car that
+has so much health left (0: it burns), `RACING_WEATHER=rain` (`clear`,
 `cloudy`, `overcast`, `storm`, `fog`) in weather that stays; `RACING_HANDLING=loose` with another
 handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
@@ -283,7 +292,7 @@ script.
 keeps it quiet (screenshot runs are always quiet). `RACING_START=-110,-20` starts the car
 at that x,z instead, here in front of the jump.
 `RACING_EYE=x,y,z,x,y,z` puts the camera at the first place, looking at
-the second.
+the second; `RACING_EYE=-2.6,1.3,-4.6` rides along there beside the car.
 
 `RACING_FPS=1` prints frames per second, the worst frame and the CPU time
 spent in physics, once a second.

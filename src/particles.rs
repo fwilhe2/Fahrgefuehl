@@ -35,7 +35,7 @@ struct Particle {
 
 const MOST: usize = 700;
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct Particles {
     all: Vec<Particle>,
     seed: u32,
@@ -162,6 +162,81 @@ impl Particles {
                 glows: true,
                 streak: 0.03,
                 turn: 0.0,
+            });
+        }
+    }
+
+    /// Steam, or smoke: 0 white, 1 black.
+    pub fn smoke(&mut self, at: Vec3, v: Vec3, dark: f32) {
+        let (j, r) = (self.jitter(), self.random());
+        self.add(Particle {
+            at: at + j * 0.2,
+            velocity: v * 0.5 + j * 0.5 + Vec3::Y * (1.3 + r),
+            age: 0.0,
+            life: 1.1 + 1.0 * r + 0.8 * dark,
+            size: (0.35, 2.0 + 1.4 * r + dark),
+            color: Vec3::splat(0.86 * (1.0 - dark) + 0.015),
+            alpha: 0.18 + 0.38 * dark,
+            drag: 1.5,
+            fall: -1.0,
+            glows: false,
+            streak: 0.0,
+            turn: r * std::f32::consts::TAU,
+        });
+    }
+
+    pub fn flame(&mut self, at: Vec3, v: Vec3) {
+        let (j, r) = (self.jitter(), self.random());
+        self.add(Particle {
+            at: at + j * Vec3::new(0.45, 0.1, 0.45),
+            velocity: v * 0.9 + j * 0.5 + Vec3::Y * (1.5 + 1.8 * r),
+            age: 0.0,
+            life: 0.22 + 0.35 * r,
+            size: (0.75, 0.16),
+            color: Vec3::new(5.0, 1.5 + 1.2 * r, 0.22),
+            alpha: 0.9,
+            drag: 1.0,
+            fall: -2.0,
+            glows: true,
+            streak: 0.0,
+            turn: r * std::f32::consts::TAU,
+        });
+    }
+
+    /// Something blows up.
+    pub fn bang(&mut self, at: Vec3) {
+        // There must be room for it.
+        let much = self.all.len().min(260);
+        self.all.drain(..much);
+        for n in 0..210 {
+            let (j, r) = (self.jitter().normalize_or(Vec3::Y), self.random());
+            let up = Vec3::new(j.x, j.y.abs(), j.z);
+            let (velocity, life, size, color, glows, fall, streak) = match n {
+                0..90 => (up * (2.0 + 9.0 * r), 0.35 + 0.6 * r, (2.6, 0.8), Vec3::new(8.0, 2.6 + r, 0.4), true, -1.5, 0.0),
+                90..140 => (up * (2.0 + 5.0 * r) + Vec3::Y * 2.0, 2.2 + 2.0 * r, (1.4, 5.5), Vec3::splat(0.03), false, -0.8, 0.0),
+                _ => (up * (8.0 + 18.0 * r), 0.8 + 1.0 * r, (0.07, 0.03), Vec3::new(14.0, 6.0, 1.5), true, 9.8, 0.02),
+            };
+            self.add(Particle { at: at + j * 0.6, velocity, age: 0.0, life, size, color, alpha: if glows { 1.0 } else { 0.7 }, drag: 1.4, fall, glows, streak, turn: r * std::f32::consts::TAU });
+        }
+    }
+
+    /// Glass and paint, off a dent.
+    pub fn splinters(&mut self, at: Vec3, v: Vec3, count: usize) {
+        for _ in 0..count.min(40) {
+            let (j, r) = (self.jitter(), self.random());
+            self.add(Particle {
+                at: at + j * 0.2,
+                velocity: v * (0.4 + 0.5 * r) + j * 3.0 + Vec3::Y * (1.0 + 2.5 * r),
+                age: 0.0,
+                life: 0.5 + 0.7 * r,
+                size: (0.05, 0.04),
+                color: Vec3::splat(0.35 + 0.5 * r),
+                alpha: 0.95,
+                drag: 0.5,
+                fall: 9.8,
+                glows: false,
+                streak: 0.0,
+                turn: r * std::f32::consts::TAU,
             });
         }
     }

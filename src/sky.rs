@@ -32,7 +32,7 @@ use crate::{
     car::RoadGrip,
     level::{self, Build, Level},
     particles::Stays,
-    textures::{self, fbm, noise},
+    textures::{self, fbm, hash, noise},
     weather::Weather,
 };
 
@@ -48,10 +48,12 @@ pub enum Mood {
     Sunset,
     /// Overcast, the road wet.
     Rain,
+    /// Floodlights along the road, a moon, and the cars' own lamps.
+    Night,
 }
 
 impl Mood {
-    pub const ALL: [Mood; 3] = [Mood::Afternoon, Mood::Sunset, Mood::Rain];
+    pub const ALL: [Mood; 4] = [Mood::Afternoon, Mood::Sunset, Mood::Rain, Mood::Night];
 
     /// How well the road holds.
     pub fn grip(self) -> f32 {
@@ -142,16 +144,18 @@ impl Mood {
                 visibility: 1500.0,
                 drift: Vec2::ZERO,
             },
+            // The moon stands where the sun does in the afternoon, lower and
+            // over the end of the start straight.
+            Mood::Night => Air { sun: Vec3::new(0.50, 0.42, -0.76).normalize(), lux: MOONLIGHT.0, light: MOONLIGHT.1, clear: 0.56, ..night() },
         }
     }
 }
 
-/// Air by the sun's height in degrees, on a clear day. The night is brighter
-/// than nights are: the eye gets used to it, a screen does not.
-fn hours() -> [(f32, Air); 8] {
+/// The air of a clear night, without its moon. It is brighter than nights
+/// are: the eye gets used to it, a screen does not.
+fn night() -> Air {
     let v = Vec3::new;
-    let (sunset, afternoon) = (Mood::Sunset.air(), Mood::Afternoon.air());
-    let night = Air {
+    Air {
         lux: 0.0,
         light: v(1.0, 0.36, 0.12),
         zenith: v(0.0040, 0.0070, 0.0175),
@@ -164,8 +168,15 @@ fn hours() -> [(f32, Air); 8] {
         cloud_dark: v(0.0090, 0.0110, 0.0165),
         ground: v(0.0050, 0.0055, 0.0055),
         visibility: 4800.0,
-        ..sunset
-    };
+        ..Mood::Sunset.air()
+    }
+}
+
+/// Air by the sun's height in degrees, on a clear day.
+fn hours() -> [(f32, Air); 8] {
+    let v = Vec3::new;
+    let (sunset, afternoon) = (Mood::Sunset.air(), Mood::Afternoon.air());
+    let night = night();
     let dusk = Air {
         zenith: v(0.011, 0.020, 0.052),
         middle: v(0.032, 0.046, 0.092),
@@ -438,7 +449,7 @@ fn live(
     }
     let air = Air::of(&weather);
     let bake = move || {
-        let (_, diffuse, specular) = bake(&air, 0, 128);
+        let (_, diffuse, specular) = bake(&air, 0, 128, false);
         (diffuse, specular, air.bright())
     };
     // On coming here, or when a new drive begins at another hour: at once.
@@ -565,7 +576,7 @@ fn hang(
     *done = Some(*mood);
     commands.insert_resource(RoadGrip(mood.grip()));
     let air = mood.air();
-    let (sky, diffuse, specular) = bake(&air, SKY_SIZE, 256);
+    let (sky, diffuse, specular) = bake(&air, SKY_SIZE, 256, *mood == Mood::Night);
     let sky = sky.unwrap_or_default();
     let (sky, diffuse, specular) = (images.add(sky), images.add(diffuse), images.add(specular));
     let color = |v: Vec3| Color::linear_rgb(v.x, v.y, v.z);
@@ -655,6 +666,39 @@ fn radiance(air: &Air, dir: Vec3) -> Vec3 {
     }
     color
 }
+
+/// The stars and the moon, where no cloud is before them: as `sky.wesl` has
+/// them.
+fn by_night(air: &Air, dir: Vec3) -> Vec3 {
+    if dir.y <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let p = Vec2::new(dir.x, dir.z) / (dir.y + 0.09) * 1.15 + Vec2::new(3.1, 8.4) + air.drift;
+    let free = (1.0 - cloud(p, air.clear)).powi(2) * smoothstep(0.0, 0.25, dir.y);
+    // One star at most in each cell of a grid on the cube round one.
+    let (face, i) = texel(dir, STARS);
+    let (x, y) = ((i % STARS) as i32, (i / STARS) as i32);
+    let r = |k: u32| hash(x, y, 900 + 10 * face as u32 + k);
+    let mut light = Vec3::ZERO;
+    if r(0) < 0.16 {
+        let at = direction(face, (x as f32 + 0.2 + 0.6 * r(1)) / STARS as f32 * 2.0 - 1.0, (y as f32 + 0.2 + 0.6 * r(2)) / STARS as f32 * 2.0 - 1.0);
+        let off = at.distance(dir) * SKY_SIZE as f32 * 0.5;
+        light += Vec3::new(0.8 + 0.4 * r(3), 0.95, 1.25 - 0.4 * r(3)) * (0.10 + 1.6 * r(4).powi(6)) * (1.0 - off / 1.1).max(0.0);
+    }
+    // The moon, with its seas, and a veil of light round it.
+    let toward = dir.dot(air.sun);
+    let disc = smoothstep(1.0, 0.86, dir.distance(air.sun) / 0.016);
+    if disc > 0.0 {
+        let (a, b) = across(air.sun);
+        let q = Vec2::new(dir.dot(a), dir.dot(b)) * 120.0;
+        light = light.lerp(Vec3::new(1.0, 0.98, 0.90) * (2.6 - 1.5 * smoothstep(0.42, 0.68, fbm(q.x + 5.0, q.y + 5.0, 0, 3, 77))), disc);
+    }
+    light += Vec3::new(0.62, 0.76, 1.0) * (0.030 * toward.max(0.0).powi(60) + 0.10 * toward.max(0.0).powi(900));
+    light * free
+}
+
+/// Cells for stars along each edge of a face.
+const STARS: usize = 60;
 
 /// What a surface sees: the sky down to a line of trees and hills, sunlit
 /// ground before them, and the road all round. It is this dark band under the
@@ -747,11 +791,13 @@ fn across(n: Vec3) -> (Vec3, Vec3) {
 
 /// The sky for looking at, `wide` texels a side (or none), and blurred for
 /// diffuse and, from `sharp` texels on, for ever rougher specular reflections.
-fn bake(air: &Air, wide: usize, sharp: usize) -> (Option<Image>, Image, Image) {
+/// With `stars`, and a moon where the sun is by day.
+fn bake(air: &Air, wide: usize, sharp: usize, stars: bool) -> (Option<Image>, Image, Image) {
     let sky = (wide > 0).then(|| {
         faces(wide, |d| {
             let disc = smoothstep(0.99990, 0.99996, d.dot(air.sun));
-            radiance(air, d) + air.light * 60.0 * air.disc * disc
+            let above = if stars { by_night(air, d) } else { Vec3::ZERO };
+            radiance(air, d) + air.light * 60.0 * air.disc * disc + above
         })
     });
 
@@ -890,7 +936,7 @@ mod tests {
     #[test]
     fn what_the_light_costs() {
         let from = std::time::Instant::now();
-        std::hint::black_box(bake(&Mood::Afternoon.air(), 0, 128));
+        std::hint::black_box(bake(&Mood::Afternoon.air(), 0, 128, false));
         println!("the light takes {:.0} ms to work out, every {EVERY} s, beside the game", from.elapsed().as_secs_f32() * 1000.0);
     }
 

@@ -10,6 +10,7 @@ use crate::{
     landmarks::VILLAGE,
     level::Build,
     letters,
+    night::Glows,
     race::{COUNTDOWN, Phase, Race},
     weather::Weather,
     shapes::{Shape, srgb},
@@ -76,12 +77,20 @@ const CHUNK: usize = 90;
 const PITS: (f32, f32) = (30.0, 110.0);
 /// Where a point beside the road is: `metres` past the line, `u` right of
 /// the middle, `y` up; x right, −z along the road.
-fn beside_road(circuit: &Circuit, metres: f32, u: f32, y: f32) -> Transform {
+pub fn beside_road(circuit: &Circuit, metres: f32, u: f32, y: f32) -> Transform {
     let pose = circuit.along(metres);
     let mut at = pose.translation + pose.rotation * Vec3::X * u;
     // As high as the road where it climbs.
     at.y = y + base(circuit, metres);
     Transform::from_translation(at).with_rotation(pose.rotation)
+}
+
+/// Where the lamps are of the `k`-th mast beside the start straight, which
+/// stand there day and night.
+pub fn mast_head(circuit: &Circuit, k: usize) -> Vec3 {
+    let mut at = beside_road(circuit, -40.0 + 45.0 * k as f32, -(WIDTH / 2.0 + if k < 4 { 24.0 } else { 6.0 }), 0.0);
+    at.rotation *= Quat::from_rotation_y(PI);
+    at.transform_point(Vec3::new(-0.6, 17.0, 0.0))
 }
 
 /// How high things beside the road stand: on level ground, or with a road
@@ -93,7 +102,7 @@ fn base(circuit: &Circuit, metres: f32) -> f32 {
     if circuit.track.bed == Bed::Flat || low < 0.3 { 0.0 } else { low }
 }
 
-/// Circles nothing should grow in: middle and radius.
+/// Circles something stands in: middle and radius.
 pub fn taken(circuit: &Circuit) -> Vec<(Vec2, f32)> {
     let track = circuit.track;
     let mut circles = Vec::new();
@@ -115,11 +124,19 @@ pub fn taken(circuit: &Circuit) -> Vec<(Vec2, f32)> {
         row(at, -16.0, 1.0, 11.0);
         row(at, 16.0, 1.0, 11.0);
     }
-    if track.key != TRACKS[0].key {
+    if track.key == TRACKS[0].key {
+        circles.push(VILLAGE);
+    }
+    circles
+}
+
+/// And those nothing should grow in, either: a view of the village from the
+/// end of the start straight.
+pub fn kept_clear(circuit: &Circuit) -> Vec<(Vec2, f32)> {
+    let mut circles = taken(circuit);
+    if circuit.track.key != TRACKS[0].key {
         return circles;
     }
-    circles.push(VILLAGE);
-    // And a view of it from the end of the start straight.
     for k in 0..8 {
         let t = k as f32 / 8.0;
         circles.push((Vec2::new(425.0, -560.0).lerp(VILLAGE.0, t), 34.0 + 60.0 * t));
@@ -723,7 +740,8 @@ fn beside(mut commands: Commands, circuit: Res<Circuit>, mut meshes: ResMut<Asse
     let (mut solid, mut glass) = (Shape::default(), Shape::default());
     pits(&mut solid, &mut glass, outward(PITS.0, -1.0, WIDTH / 2.0 + 3.0), PITS.1);
     spawn(&mut commands, "Pits", solid, &painted);
-    spawn(&mut commands, "Pit glass", glass, &glazed);
+    let id = spawn(&mut commands, "Pit glass", glass, &glazed);
+    commands.entity(id).insert(Glows(LinearRgba::rgb(0.42, 0.36, 0.25)));
 
     // The gantry over the line, its name both ways, the start lights.
     let mut gantry = Shape::default();

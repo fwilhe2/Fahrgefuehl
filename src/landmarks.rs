@@ -3,11 +3,12 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use bevy::prelude::*;
+use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     circuit::{Circuit, WIDTH},
     level::Build,
+    night::{self, AtNight},
     scenery::Flats,
     shapes::{Shape, srgb},
     textures::hash,
@@ -132,6 +133,8 @@ fn build(mut commands: Commands, circuit: Res<Circuit>, flats: Res<Flats>, mut m
             house(&mut village, Transform::from_translation(ground(at)).with_rotation(turn), size, seed);
         }
     }
+    let lit = materials.add(StandardMaterial { unlit: true, ..default() });
+    commands.spawn((AtNight, Mesh3d(meshes.add(night::windows(&village.panes, 1).mesh())), MeshMaterial3d(lit), NotShadowCaster, Visibility::Hidden));
     commands.spawn((Name::new("Village"), Mesh3d(meshes.add(village.mesh())), MeshMaterial3d(plain.clone())));
     }
 

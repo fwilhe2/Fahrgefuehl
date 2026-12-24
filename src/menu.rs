@@ -200,7 +200,7 @@ impl Item {
             Item::Track => few(&TRACKS.map(|t| t.name), t.game.track),
             Item::Rivals => few(&["Easy", "Medium", "Hard"], which(&Skill::ALL, t.race.skill)),
             Item::Laps => Kind::Few((1..=9).map(|n| n.to_string()).collect(), t.race.laps as usize - 1),
-            Item::Light => few(&["Afternoon", "Sunset", "Rain"], which(&Mood::ALL, *t.mood)),
+            Item::Light => few(&["Afternoon", "Sunset", "Rain", "Night"], which(&Mood::ALL, *t.mood)),
             Item::Handling => few(&Style::ALL.map(Style::name), which(&Style::ALL, t.game.style)),
             Item::Paint => few(&PAINTS.map(|p| p.0), t.game.paint),
             Item::Graphics => few(&["Low", "Medium", "High"], which(&Quality::ALL, t.graphics.quality)),
@@ -268,7 +268,12 @@ impl Item {
                 _ => String::new(),
             },
             Item::Rivals => "five of them, in the same car as yours".into(),
-            Item::Light => (if *t.mood == Mood::Rain { "the road is wet and holds less" } else { "a dry road" }).into(),
+            Item::Light => match *t.mood {
+                Mood::Afternoon | Mood::Sunset => "a dry road",
+                Mood::Rain => "the road is wet and holds less",
+                Mood::Night => "a dry road, floodlights and a moon",
+            }
+            .into(),
             Item::Handling => t.game.style.words().into(),
             Item::Paint => PAINTS[t.game.paint % PAINTS.len()].0.into(),
             Item::Graphics => match t.graphics.quality {

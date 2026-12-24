@@ -310,7 +310,7 @@ fn woods(
     // How far a point is from the road, coarsely: every 8 m of it.
     let samples = circuit.as_ref().map_or(&[][..], |c| &c.samples[..]);
     let road: Vec<Vec2> = samples.iter().step_by((8.0 / STEP) as usize).map(|s| s.pos.xz()).collect();
-    let taken = circuit.as_ref().map_or(Vec::new(), |c| crate::roadside::taken(c));
+    let taken = circuit.as_ref().map_or(Vec::new(), |c| crate::roadside::kept_clear(c));
     let mut chunks: HashMap<(i32, i32), Copse> = HashMap::new();
     let mut plant = |p: Vec2, seed: u32, from_road: f32| {
         let r = |k: i32| hash(k, 2, seed);

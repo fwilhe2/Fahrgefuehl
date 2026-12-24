@@ -220,6 +220,11 @@ fn spawn(commands: &mut Commands, spec: &CarSpec) {
     }
 }
 
+/// The lamps on the four masts.
+pub fn mast_heads() -> impl Iterator<Item = Vec3> {
+    [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].into_iter().map(|(side, end)| Vec3::new(side * (HALF.x + 10.0), 34.0, end * (HALF.y + 2.0)))
+}
+
 /// Everything there is only to look at.
 fn looks(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let plain = materials.add(StandardMaterial { perceptual_roughness: 0.8, reflectance: 0.3, ..default() });

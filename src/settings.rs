@@ -126,6 +126,7 @@ fn load(mut graphics: ResMut<Graphics>, mut loud: ResMut<Loudness>, mut game: Re
         Ok("afternoon") => Mood::Afternoon,
         Ok("sunset") => Mood::Sunset,
         Ok("rain") => Mood::Rain,
+        Ok("night") => Mood::Night,
         _ => saved.mood,
     };
 }

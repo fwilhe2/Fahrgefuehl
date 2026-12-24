@@ -119,7 +119,8 @@ There are five circuits:
 
 The Heimring is 2.6 km: a fast sweeper, a chicane, a hairpin, a crest and a
 banked 180°, walls on both sides, three timed sectors. It can be driven on
-a clear afternoon, at sunset or in the rain, which costs 14% of the grip.
+a clear afternoon, at sunset, in the rain, which costs 14% of the grip, or at
+night, under floodlights and a moon.
 
 **Boost** is earned by drifting and by following closely (the word under
 the bar turns to DRAFT), and burns for four seconds. **Drifts** score
@@ -310,7 +311,7 @@ has so much health left (0: it burns), `RACING_WEATHER=rain` (`clear`,
 `cloudy`, `overcast`, `storm`, `fog`) in weather that stays; `RACING_HANDLING=loose` with another
 handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
-circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset`, `RACING_CUP=1` and
+circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=night`, `RACING_CUP=1` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`
 hides the instruments. `RACING_KEYS="1:Enter,9:KeyW+30"`
 presses keys at those seconds, to walk through menus and races from a

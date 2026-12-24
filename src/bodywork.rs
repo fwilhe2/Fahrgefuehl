@@ -96,17 +96,19 @@ fn headlights(
     time: Res<Time>,
     cars: Query<(Entity, &CarInput), With<Player>>,
     damages: Query<&Damage>,
-    mut beams: Query<(&ChildOf, &Beam, &mut SpotLight)>,
+    mut beams: Query<(&ChildOf, &Beam, &mut SpotLight, &mut Visibility)>,
 ) {
     // Flashed, they are seen by day, too.
     let on = (time.elapsed_secs() * 3.2).fract() < 0.55;
-    for (parent, Beam(side), mut light) in &mut beams {
+    for (parent, Beam(side), mut light, mut seen) in &mut beams {
         let lumens = if on && cars.get(parent.0).is_ok_and(|(_, input)| input.flash) { weather.beam().max(12_000_000.0) * 2.5 } else { weather.beam() };
         let broken = damages.get(parent.0).is_ok_and(|d| !d.lamp(FRONT_LAMP * Vec3::new(*side, 1.0, 1.0)));
         let lumens = if broken { 0.0 } else { lumens };
         if light.intensity != lumens {
             light.intensity = lumens;
         }
+        // One that is out costs nothing.
+        seen.set_if_neq(if lumens > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
     }
     for (car, _) in &cars {
         if beams.iter().any(|(parent, ..)| parent.0 == car) {

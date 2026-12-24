@@ -119,8 +119,11 @@ impl Weather {
             Mood::Afternoon => 0.0,
             Mood::Sunset => 9_000_000.0,
             Mood::Rain => 5_000_000.0,
+            // There are floodlights, too.
+            Mood::Night => 60_000_000.0,
         };
-        Self { time: 15.0, cover: rain, rain, mist: 0.0, wet: rain, sun: Vec3::Y, moon: Vec3::NEG_Y, drift: Vec2::ZERO, seed: 0, fixed: None, beam: Some(beam) }
+        let (time, sun) = if mood == Mood::Night { (23.0, Vec3::NEG_Y) } else { (15.0, Vec3::Y) };
+        Self { time, cover: rain, rain, mist: 0.0, wet: rain, sun, moon: -sun, drift: Vec2::ZERO, seed: 0, fixed: None, beam: Some(beam) }
     }
 
     /// A drive begins at that hour. `RACING_WEATHER=rain` (`clear`, `cloudy`,
@@ -180,7 +183,8 @@ impl Weather {
 
     /// How bright things are that are drawn without the light's help.
     pub fn glare(&self) -> f32 {
-        if self.lives() { 0.05 + 0.95 * self.daylight() } else { 1.0 }
+        // Under floodlights not so very dark.
+        (if self.lives() { 0.05 } else { 0.30 }) + (if self.lives() { 0.95 } else { 0.70 }) * self.daylight()
     }
 
     /// The player's headlights, lm: by night nothing else lights the road.

@@ -2,18 +2,19 @@
 // with @@ and a shader's path come the text there is, a line of ====, and the
 // text to put in its place; a line of @@ ends it.
 
-// No lists of lights, probes and decals to go through: empty ranges the
-// compiler can see are empty. The headlights, the first two lights there are,
-// by themselves: only what they light, no shine.
+// No lists of probes and decals to go through: empty ranges the compiler can
+// see are empty. The lamps near a place (headlights, floodlights) by
+// themselves: only what they light, no shine.
 @@ embedded://bevy_pbr/render/pbr_functions.wesl
     var clusterable_object_index_ranges =
         clustering::unpack_clusterable_object_index_ranges(cluster_index);
 ====
+    let lamps = clustering::unpack_clusterable_object_index_ranges(cluster_index);
     var clusterable_object_index_ranges =
         clustering::ClusterableObjectIndexRanges(0u, 0u, 0u, 0u, 0u, 0u, 0u);
     var sunlit = 1.0;
-    for (var i = 0u; i < 2u; i = i + 1u) {
-        let lamp = view_bindings::clustered_lights.data[i];
+    for (var i = lamps.first_spot_light_index_offset; i < lamps.first_rect_light_index_offset; i = i + 1u) {
+        let lamp = view_bindings::clustered_lights.data[clustering::get_clusterable_object_id(i)];
         let away = lamp.position_radius.xyz - in.world_position.xyz;
         let square = max(dot(away, away), 0.01);
         let toward = away * inverseSqrt(square);

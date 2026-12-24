@@ -682,8 +682,10 @@ fn by_night(air: &Air, dir: Vec3) -> Vec3 {
     let mut light = Vec3::ZERO;
     if r(0) < 0.16 {
         let at = direction(face, (x as f32 + 0.2 + 0.6 * r(1)) / STARS as f32 * 2.0 - 1.0, (y as f32 + 0.2 + 0.6 * r(2)) / STARS as f32 * 2.0 - 1.0);
-        let off = at.distance(dir) * SKY_SIZE as f32 * 0.5;
-        light += Vec3::new(0.8 + 0.4 * r(3), 0.95, 1.25 - 0.4 * r(3)) * (0.10 + 1.6 * r(4).powi(6)) * (1.0 - off / 1.1).max(0.0);
+        // A single texel: anything wider is a pebble.
+        if texel(at, SKY_SIZE) == texel(dir, SKY_SIZE) {
+            light += Vec3::new(0.8 + 0.4 * r(3), 0.95, 1.25 - 0.4 * r(3)) * (0.18 + 2.6 * r(4).powi(6));
+        }
     }
     // The moon, with its seas, and a veil of light round it.
     let toward = dir.dot(air.sun);

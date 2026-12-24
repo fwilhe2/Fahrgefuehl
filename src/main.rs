@@ -14,10 +14,12 @@ mod game;
 mod handling;
 mod hud;
 mod juice;
+mod junction;
 mod landmarks;
 mod letters;
 mod level;
 mod loading;
+mod navi;
 mod particles;
 mod playground;
 mod race;
@@ -32,6 +34,7 @@ mod shapes;
 mod sights;
 mod skin;
 mod sky;
+mod slips;
 mod sound;
 mod stadium;
 mod stunts;
@@ -194,6 +197,7 @@ fn main() {
         scenery::SceneryPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
+        navi::NaviPlugin,
         loading::LoadingPlugin,
         sound::SoundPlugin,
         juice::JuicePlugin,

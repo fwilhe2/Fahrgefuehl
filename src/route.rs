@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use bevy::{math::DVec3, prelude::*};
 use serde::Deserialize;
 
-use crate::{country, letters, sights::Sight};
+use crate::{country, junction::{self, Horn}, letters, sights::Sight};
 
 /// So many of the real metres are one here, up as well as along.
 pub const SCALE: f64 = 5.0;
@@ -64,6 +64,11 @@ pub struct Way {
     /// Their `t`.
     #[serde(skip)]
     pub junctions: Vec<f64>,
+    /// The slip roads, and the stretches that belong to junctions.
+    #[serde(skip)]
+    pub horns: Vec<Horn>,
+    #[serde(skip)]
+    pub zones: Vec<(f64, f64)>,
     pub sights: Vec<Sight>,
     /// Where there is a lake on the left, km from and to.
     #[serde(default)]
@@ -96,6 +101,11 @@ pub fn ways() -> &'static [Way] {
         for (i, way) in all.iter_mut().enumerate() {
             way.first = i as f64 * APART;
             way.measure();
+        }
+        junction::build(&mut all);
+        // The others are only names on a sign.
+        for way in &mut all {
+            way.junctions = way.crossings.iter().map(|c| way.at(c.0 * 1000.0)).collect();
         }
         all
     })
@@ -223,7 +233,6 @@ impl Way {
         let bridges: Vec<f64> = self.bridges.iter().map(|s| of(self, s.km)).collect();
         let tunnels: Vec<f64> = self.tunnels.iter().map(|s| (of(self, s.km) / PIECE).round() * PIECE).collect();
         let sights: Vec<f64> = self.sights.iter().map(|s| of(self, s.km)).collect();
-        self.junctions = self.crossings.iter().map(|c| of(self, c.0)).collect();
         self.bridges.iter_mut().zip(bridges).for_each(|(s, t)| s.middle = t);
         self.tunnels.iter_mut().zip(tunnels).for_each(|(s, t)| s.middle = t);
         self.sights.iter_mut().zip(sights).for_each(|(s, t)| s.t = t);
@@ -383,6 +392,11 @@ impl Way {
         (shore * smoothstep(55.0, 120.0, -u as f64) * (1.0 - smoothstep(3300.0, 4300.0, -u as f64))) as f32
     }
 
+    /// Where the lake is, from and to.
+    pub fn lake_reach(&self) -> Option<(f64, f64)> {
+        self.lake.map(|(from, to)| (self.at(from * 1000.0), self.at(to * 1000.0)))
+    }
+
     /// The land's own height without its near hills, which the country shares
     /// with the road.
     pub fn swell(&self, t: f64) -> f64 {
@@ -435,58 +449,63 @@ impl Way {
             }
     }
 
-    /// The country, all its roads, and this one with its cities. `to` says
-    /// where in the picture a point of the map is, 0 to 1 each way.
-    pub fn map_image(&self, to: impl Fn(Vec2) -> Vec2) -> Image {
-        const SIZE: usize = 340;
-        let place = |p: Vec2| to(p) * SIZE as f32;
-        // How far every pixel is from the nearest of some lines, near them.
-        let near = |lines: Vec<Vec<Vec2>>| {
-            const REACH: f32 = 4.0;
-            let mut far = vec![f32::MAX; SIZE * SIZE];
-            for line in lines {
-                for w in line.windows(2) {
-                    let (a, b) = (w[0], w[1]);
-                    let (low, high) = (a.min(b) - REACH, (a.max(b) + REACH).min(Vec2::splat(SIZE as f32 - 1.0)));
-                    for y in low.y.max(0.0) as usize..=high.y.max(0.0) as usize {
-                        for x in low.x.max(0.0) as usize..=high.x.max(0.0) as usize {
-                            let p = Vec2::new(x as f32, y as f32) + 0.5;
-                            let f = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0);
-                            let d = &mut far[y * SIZE + x];
-                            *d = d.min(p.distance(a.lerp(b, f)));
-                        }
+}
+
+/// The country, all its roads, and some stretches of them (from and to which
+/// km) with their cities. `to` says where in the picture a point of the map
+/// is, 0 to 1 each way.
+pub fn map_image(own: &[(&Way, f64, f64)], to: impl Fn(Vec2) -> Vec2) -> Image {
+    const SIZE: usize = 340;
+    let place = |p: Vec2| to(p) * SIZE as f32;
+    // How far every pixel is from the nearest of some lines, near them.
+    let near = |lines: Vec<Vec<Vec2>>| {
+        const REACH: f32 = 4.0;
+        let mut far = vec![f32::MAX; SIZE * SIZE];
+        for line in lines {
+            for w in line.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let (low, high) = (a.min(b) - REACH, (a.max(b) + REACH).min(Vec2::splat(SIZE as f32 - 1.0)));
+                for y in low.y.max(0.0) as usize..=high.y.max(0.0) as usize {
+                    for x in low.x.max(0.0) as usize..=high.x.max(0.0) as usize {
+                        let p = Vec2::new(x as f32, y as f32) + 0.5;
+                        let f = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0);
+                        let d = &mut far[y * SIZE + x];
+                        *d = d.min(p.distance(a.lerp(b, f)));
                     }
                 }
             }
-            far
-        };
-        let course = |way: &Way| (0..=(way.length() / LINE) as usize + 1).map(|k| place(way.on_map((k as f64 * LINE).min(way.length())))).collect::<Vec<_>>();
-        let mut rings: Vec<Vec<Vec2>> = borders().into_iter().map(|r| r.into_iter().map(place).collect()).collect();
-        for ring in &mut rings {
-            ring.push(ring[0]);
         }
-        let (net, own) = (near(ways().iter().map(course).collect()), near(vec![course(self)]));
-        let edge = near(rings.clone());
-        let towns: Vec<(Vec2, f32)> = self.stops().iter().map(|s| (place(flat(s.at)), 2.0 + 2.0 * s.size)).collect();
-        letters::picture(SIZE as u32, |uv| {
-            let p = uv * SIZE as f32;
-            let i = (p.y as usize).min(SIZE - 1) * SIZE + (p.x as usize).min(SIZE - 1);
-            let inside = rings.iter().any(|ring| ring.windows(2).filter(|w| (w[0].y > p.y) != (w[1].y > p.y) && p.x < w[0].x + (w[1].x - w[0].x) * (p.y - w[0].y) / (w[1].y - w[0].y)).count() % 2 == 1);
-            if towns.iter().any(|(at, size)| p.distance(*at) < *size) {
-                [1.0, 1.0, 1.0, 1.0]
-            } else if own[i] < 1.7 {
-                [0.55, 0.78, 1.0, 1.0]
-            } else if edge[i] < 1.3 {
-                [0.85, 0.85, 0.85, 0.9]
-            } else if net[i] < 0.8 {
-                [0.42, 0.52, 0.66, 0.8]
-            } else if inside {
-                [0.45, 0.55, 0.42, 0.45]
-            } else {
-                [0.0; 4]
-            }
-        })
+        far
+    };
+    let course = |&(way, from, to): &(&Way, f64, f64)| {
+        let (from, to) = (from.min(to).max(0.0), from.max(to).min(way.length()));
+        (0..=((to - from).max(0.0) / LINE) as usize + 1).map(|k| place(way.on_map((from + k as f64 * LINE).min(to)))).collect::<Vec<_>>()
+    };
+    let mut rings: Vec<Vec<Vec2>> = borders().into_iter().map(|r| r.into_iter().map(place).collect()).collect();
+    for ring in &mut rings {
+        ring.push(ring[0]);
     }
+    let (net, mine) = (near(ways().iter().map(|w| course(&(w, 0.0, w.length()))).collect()), near(own.iter().map(course).collect()));
+    let edge = near(rings.clone());
+    let towns: Vec<(Vec2, f32)> = own.iter().flat_map(|(w, a, b)| w.stops().iter().filter(move |s| (a.min(*b) - 0.5..=a.max(*b) + 0.5).contains(&s.km))).map(|s| (place(flat(s.at)), 2.0 + 2.0 * s.size)).collect();
+    letters::picture(SIZE as u32, |uv| {
+        let p = uv * SIZE as f32;
+        let i = (p.y as usize).min(SIZE - 1) * SIZE + (p.x as usize).min(SIZE - 1);
+        let inside = rings.iter().any(|ring| ring.windows(2).filter(|w| (w[0].y > p.y) != (w[1].y > p.y) && p.x < w[0].x + (w[1].x - w[0].x) * (p.y - w[0].y) / (w[1].y - w[0].y)).count() % 2 == 1);
+        if towns.iter().any(|(at, size)| p.distance(*at) < *size) {
+            [1.0, 1.0, 1.0, 1.0]
+        } else if mine[i] < 1.7 {
+            [0.55, 0.78, 1.0, 1.0]
+        } else if edge[i] < 1.3 {
+            [0.85, 0.85, 0.85, 0.9]
+        } else if net[i] < 0.8 {
+            [0.42, 0.52, 0.66, 0.8]
+        } else if inside {
+            [0.45, 0.55, 0.42, 0.45]
+        } else {
+            [0.0; 4]
+        }
+    })
 }
 
 #[cfg(test)]

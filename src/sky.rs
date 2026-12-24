@@ -413,13 +413,16 @@ struct Living {
     bright: Option<f32>,
     /// What time it was then, h.
     time: f64,
+    /// Which way it is over, and for how many frames that is new.
+    over: Option<usize>,
+    new: u8,
 }
 
 /// The sky, its light and its haze at every moment.
 fn live(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
-    weather: Res<Weather>,
+    (weather, road): (Res<Weather>, Option<Res<Road>>),
     shelter: Res<Shelter>,
     cameras: Query<Entity, With<Camera3d>>,
     skies: Query<(), With<Skybox>>,
@@ -445,6 +448,18 @@ fn live(
     }
     state.time = weather.time;
     state.since += time.delta_secs();
+    // Onto another way: north is somewhere else there. The sun at once, once
+    // the weather knows; what lights the scene in the background.
+    let over = road.map(|r| r.index());
+    if over != state.over {
+        (state.over, state.new, state.baking, state.since) = (over, 3, None, 0.0);
+    }
+    if state.new > 0 {
+        state.new -= 1;
+        if state.new == 0 {
+            state.since = EVERY + 1.0;
+        }
+    }
     let mut fresh = first.then(bake);
     if let Some(done) = state.baking.as_mut().and_then(|task| block_on(poll_once(task))) {
         state.baking = None;
@@ -464,7 +479,7 @@ fn live(
     for (mut sun, mut transform) in &mut suns {
         sun.illuminance = lux * look("sun", 1.0);
         sun.color = color(light);
-        if fresh.is_some() {
+        if fresh.is_some() || state.new > 0 {
             *transform = Transform::default().looking_to(-toward, Vec3::Y);
         }
     }

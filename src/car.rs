@@ -512,6 +512,13 @@ pub struct CarState {
     pub draft: f32,
 }
 
+impl CarState {
+    /// The world has turned (see `autobahn`): what it felt last turns along.
+    pub fn turn(&mut self, by: Quat) {
+        self.last_velocity = by * self.last_velocity;
+    }
+}
+
 impl Default for CarState {
     fn default() -> Self {
         Self {

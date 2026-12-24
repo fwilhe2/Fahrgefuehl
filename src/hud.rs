@@ -2,7 +2,13 @@
 
 use std::f32::consts::PI;
 
-use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, ui::UiTransform};
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+    ui::UiTransform,
+};
 
 use crate::{
     autobahn::Road,
@@ -13,8 +19,9 @@ use crate::{
     game::{Banner, Game, Mode},
     letters,
     level::Level,
+    navi::Navi,
     race::{Phase, Race, Racer},
-    route,
+    route::{self, Way},
     replay::Tape,
     score::{Drifts, Ghost, Ghosts},
 };
@@ -29,7 +36,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).init_resource::<Notes>().add_systems(Update, (visible, dial, boost, standings, times, middle, chart.run_if(resource_exists::<Level>), map.run_if(resource_exists::<Chart>)));
+        app.add_systems(Startup, setup).init_resource::<Notes>().add_systems(Update, (visible, dial, boost, standings, times, middle, (chart, network).chain().run_if(resource_exists::<Level>), map.run_if(resource_exists::<Chart>)));
     }
 }
 
@@ -84,6 +91,10 @@ struct MapPanel;
 #[derive(Component)]
 struct MapImage;
 
+/// Whose map it is.
+#[derive(Component)]
+struct Credit;
+
 /// What the map shows, x and z from and to; without it there is none.
 #[derive(Resource)]
 pub struct Chart(pub Vec2, pub Vec2);
@@ -96,11 +107,38 @@ pub struct OnMap(pub Color);
 #[derive(Resource, Default)]
 pub struct Notes(pub Vec<String>);
 
+/// The map of the country, with the way to go on it: this one, or the
+/// navigation's. Drawn anew, beside the game, whenever that is another.
+fn network(road: Option<Res<Road>>, navi: Res<Navi>, chart: Option<Res<Chart>>, mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut shown: Local<Vec<(usize, i64)>>, mut drawing: Local<Option<Task<Image>>>) {
+    let (Some(road), Some(chart)) = (road, chart) else {
+        shown.clear();
+        *drawing = None;
+        return;
+    };
+    if let Some(image) = drawing.as_mut().and_then(|task| block_on(poll_once(task))) {
+        *drawing = None;
+        map.image = images.add(image);
+    }
+    // Where the first leg begins changes all the time: what is behind stays.
+    let legs = navi.route.as_ref().map(|r| r.legs.as_slice()).unwrap_or_default();
+    let now: Vec<(usize, i64)> = if legs.is_empty() { vec![(road.index(), 0)] } else { legs.iter().map(|leg| (leg.way, leg.to as i64)).collect() };
+    if *shown == now || drawing.is_some() {
+        return;
+    }
+    let ways = route::ways();
+    let km = |way: usize, t: f64| ways[way].along(t) / 1000.0;
+    let own: Vec<(&'static Way, f64, f64)> = if legs.is_empty() { vec![(road.way, 0.0, road.way.length())] } else { legs.iter().map(|leg| (&ways[leg.way], km(leg.way, leg.from), km(leg.way, leg.to))).collect() };
+    *shown = now;
+    let chart = Chart(chart.0, chart.1);
+    *drawing = Some(AsyncComputeTaskPool::get().spawn(async move { route::map_image(&own, |p| on_map(&chart, p)) }));
+}
+
 /// Draws the map of the place gone to.
-fn chart(mut commands: Commands, level: Res<Level>, (circuit, road): (Option<Res<Circuit>>, Option<Res<Road>>), mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut panel: Single<&mut Node, With<MapPanel>>) {
+fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>>, mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut panel: Single<&mut Node, (With<MapPanel>, Without<Credit>)>, mut credit: Single<&mut Node, With<Credit>>) {
     if !level.is_changed() {
         return;
     }
+    credit.display = if *level == Level::Autobahn { Display::Flex } else { Display::None };
     let (chart, image) = match (&circuit, *level) {
         (Some(circuit), _) => {
             let (low, high) = circuit.bounds();
@@ -111,9 +149,8 @@ fn chart(mut commands: Commands, level: Res<Level>, (circuit, road): (Option<Res
         (None, Level::Stadium) => (Some(Chart(-crate::stadium::HALF, crate::stadium::HALF)), Some(crate::stadium::map_image())),
         (None, Level::Autobahn) => {
             let (low, high) = route::chart();
-            let chart = Chart(low, high);
-            let image = road.map_or(&route::ways()[0], |r| r.way).map_image(|p| on_map(&chart, p));
-            (Some(chart), Some(image))
+            // Empty, until `network` has drawn it.
+            (Some(Chart(low, high)), Some(letters::picture(4, |_| [0.0; 4])))
         }
         _ => (None, None),
     };
@@ -211,6 +248,9 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut fonts: R
     commands
         .spawn((MapPanel, corner(Node { left: px(22), bottom: px(18), width: px(MAP), height: px(MAP), border_radius: BorderRadius::all(px(12)), ..default() }), BackgroundColor(UI_PANEL)))
         .with_child((MapImage, ImageNode::default(), Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }));
+    commands.spawn((Credit, corner(Node { left: px(24), bottom: px(3), display: Display::None, ..default() }))).with_children(|c| {
+        c.spawn(words(10.0, UI_DIM)).insert(Text::new("© OpenStreetMap contributors"));
+    });
     commands.insert_resource(Digits(digits));
 }
 

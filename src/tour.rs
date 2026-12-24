@@ -247,6 +247,7 @@ impl Plugin for KeysPlugin {
                 "PageDown" => KeyCode::PageDown,
                 "KeyF" => KeyCode::KeyF,
                 "KeyV" => KeyCode::KeyV,
+                "KeyN" => KeyCode::KeyN,
                 _ => {
                     eprintln!("RACING_KEYS: no key {name}");
                     return None;
@@ -254,7 +255,7 @@ impl Plugin for KeysPlugin {
             };
             Some((at.parse().ok()?, code, hold.parse().ok()?, 0))
         });
-        app.insert_resource(Script(steps.collect())).add_systems(PreUpdate, press.after(bevy::input::InputSystems).before(crate::controls::read_input));
+        app.insert_resource(Script(steps.collect())).add_systems(PreUpdate, press.after(bevy::input::InputSystems).before(crate::navi::pick).before(crate::controls::read_input));
     }
 }
 

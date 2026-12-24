@@ -66,6 +66,15 @@ pub fn shift(world: &mut World, delta: Vec3) {
     }
 }
 
+/// The world has moved and turned.
+pub fn turn(world: &mut World, place: impl Fn(Vec3) -> Vec3, by: Quat) {
+    if let Some(mut particles) = world.get_resource_mut::<Particles>() {
+        for p in &mut particles.all {
+            (p.at, p.velocity) = (place(p.at), by * p.velocity);
+        }
+    }
+}
+
 pub struct ParticlePlugin;
 
 impl Plugin for ParticlePlugin {

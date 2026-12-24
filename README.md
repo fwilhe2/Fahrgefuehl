@@ -56,6 +56,14 @@ The menu offers:
   moon, and lights in the houses and on the cars; and **the weather
   changes**: fronts move across the country, clouds gather, it rains, the
   road gets wet, holds less, and dries again; some mornings there is fog.
+  **Junctions** join them all: 54 crosses and triangles of the real map, by
+  their real names, each with a way from everywhere to everywhere; and at
+  some cities, and before every end, an exit to turn round. Take the lane
+  on the right under the blue sign and follow the bend, 80 km/h is enough.
+  The **navigation** leads from anywhere to any city: `N` (or the menu's
+  *to*) opens the list, type a few letters, Enter. It says which exit to
+  take, shows the way on the map, and finds another when you miss one. The
+  bot (`B`) follows it, too.
   For driving at ease
   there is a **tempomat**: it keeps the speed you set, or the limit where
   that is lower, and slows down before the sign. The brake makes it wait,
@@ -144,6 +152,7 @@ and run `cargo run` again.
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Next handling | H | D-pad right |
+| Navigation: where to? (autobahn) | N | Select |
 | Tempomat on and off (autobahn) | X | D-pad left |
 | …its speed, 60 to 250 km/h | + / − (or Page up / down) | D-pad up / down |
 | Tuning panel / telemetry | F1 / F2 | |
@@ -227,6 +236,13 @@ kilometres, with the whole journey counted in 64 bits. `src/route.rs` has
 the course, `src/country.rs` what the land looks like in each region,
 `src/sights.rs` what stands out in it.
 
+A slip road (`src/junction.rs`, `src/slips.rs`) leaves the road and goes
+round a covered bend that is the same everywhere. In its middle, where one
+sees neither end, the car goes from the one way's world into the other's.
+`src/navi.rs` finds the way over them. Which ways meet where is in
+`data/junctions.ron`; where a bridge or a tunnel is in the way there, the
+game moves the junction a little.
+
 What is at which kilometre is data: `data/flensburg-konstanz.ron` is made by
 hand; `data/autobahnen.ron` comes from real maps: `python3
 tools/autobahnen.py CACHE` fetches them into the folder CACHE and works out
@@ -237,7 +253,8 @@ far too tight at that scale.
 
 The roads, places, limits and junctions are © OpenStreetMap contributors,
 under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/),
-and so are the two generated files. The heights are from EU-DEM (Copernicus
+and so are the two generated files and `data/junctions.ron`. The game says so, too:
+under the map, and in the menu under *Keys and credits*. The heights are from EU-DEM (Copernicus
 data and information funded by the European Union), read through
 opentopodata.org; the border is from Natural Earth (public domain).
 
@@ -251,7 +268,7 @@ Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
 a picture of each and prints what it costs the GPU. `RACING_KM=94`
 starts that far down the autobahn, `RACING_WAY=a2` on another one (`a7-a81` is
-the first), `RACING_HOUR=21.5` at that time, `RACING_WEATHER=rain` (`clear`,
+the first), `RACING_TO=KÖLN` with the navigation on, `RACING_HOUR=21.5` at that time, `RACING_WEATHER=rain` (`clear`,
 `cloudy`, `overcast`, `storm`, `fog`) in weather that stays; `RACING_HANDLING=loose` with another
 handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any

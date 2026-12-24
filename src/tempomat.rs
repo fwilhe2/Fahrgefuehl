@@ -9,6 +9,7 @@ use crate::{
     car::{CarInput, CarState, drive, reset_cars},
     controls::{Bot, Controls, Player},
     game::{Banner, Game, Mode},
+    navi::Navi,
     route::Way,
 };
 
@@ -70,7 +71,7 @@ impl Plugin for TempomatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tempomat>()
             .add_systems(FixedUpdate, keep.after(crate::autobahn::BotDrives).before(reset_cars).before(drive).run_if(resource_exists::<Road>))
-            .add_systems(Update, set.run_if(resource_exists::<Game>));
+            .add_systems(Update, set.run_if(resource_exists::<Game>.and_then(not(crate::navi::picking))));
     }
 }
 
@@ -98,6 +99,7 @@ fn set(keys: Res<ButtonInput<KeyCode>>, signs: Res<ButtonInput<Key>>, pads: Quer
 fn keep(
     time: Res<Time>,
     road: Res<Road>,
+    navi: Res<Navi>,
     game: Option<Res<Game>>,
     controls: Option<Res<Controls>>,
     bot: Option<Res<Bot>>,
@@ -125,7 +127,12 @@ fn keep(
     }
     for (state, at, rot, mut input) in &mut cars {
         let (s, way) = road.course(at.0, rot.0 * Vec3::NEG_Z);
-        let error = ceiling(road.way, s, way, tempomat.kmh) - state.speed;
+        let mut most = ceiling(road.way, s, way, tempomat.kmh);
+        // Slower round a slip road, and before the one to take.
+        if let Some(calm) = road.calm(at.0, navi.exit(road.index()).filter(|_| navi.left < 600.0), 1.6) {
+            most = most.min(calm);
+        }
+        let error = most - state.speed;
         if error.abs() < 3.0 {
             *holding = (*holding + 0.12 * error * time.delta_secs()).clamp(0.0, 1.0);
         }

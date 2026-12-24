@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{controls::Player, game::Game, handling::Style, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
+use crate::{controls::Player, game::Game, handling::Style, navi::{Navi, cities}, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -51,6 +51,8 @@ struct Saved {
     /// On which way that was, and which is chosen, by their keys.
     left_on: String,
     road: String,
+    /// Where the navigation is to lead; nowhere, if it is empty.
+    to: String,
     /// What time it was there, and when the next drive begins, h.
     left_hour: f32,
     hour: f32,
@@ -61,7 +63,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), left_hour: 10.0, hour: 10.0, style: Style::default(), tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), tempomat: (false, 130) }
     }
 }
 
@@ -80,7 +82,7 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>, mut tempomat: ResMut<Tempomat>) {
+fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>, mut tempomat: ResMut<Tempomat>, mut navi: ResMut<Navi>) {
     let saved: Saved = std::fs::read_to_string(FILE).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
     // `RACING_QUALITY=low` for this run.
     graphics.quality = match std::env::var("RACING_QUALITY").as_deref() {
@@ -104,6 +106,8 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     game.style = std::env::var("RACING_HANDLING").ok().and_then(|k| Style::named(&k)).unwrap_or(saved.style);
     game.from = if on { route::ways()[game.road].stops().len() } else { 0 };
     (tempomat.on, tempomat.kmh) = (saved.tempomat.0, saved.tempomat.1.clamp(Tempomat::SLOWEST, Tempomat::FASTEST));
+    // `RACING_TO=KÖLN` for this run.
+    navi.go(Some(std::env::var("RACING_TO").unwrap_or(saved.to)).filter(|to| cities().contains_key(to.as_str())));
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
@@ -119,10 +123,10 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
-fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, mut last: Local<Option<Saved>>) {
+fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, navi: Res<Navi>, mut last: Local<Option<Saved>>) {
     let now = Saved {
         quality: graphics.quality,
         fullscreen: graphics.fullscreen,
@@ -135,6 +139,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         left_at: game.left_at,
         left_on: game.left_on.clone(),
         road: route::ways()[game.road].key.clone(),
+        to: navi.goal.clone().unwrap_or_default(),
         left_hour: game.left_hour,
         hour: game.hour,
         style: game.style,

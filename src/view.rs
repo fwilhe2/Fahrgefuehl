@@ -91,6 +91,17 @@ pub struct Chase {
     /// The car's acceleration as the camera feels it, g: forward, right.
     push: Vec2,
     ready: bool,
+    /// So many frames without motion blur: it is somewhere else than before.
+    blink: u8,
+}
+
+impl Chase {
+    /// The world has turned under it and risen (see `autobahn`).
+    pub fn turn(&mut self, by: f32, up: f32) {
+        self.yaw += by;
+        self.y += up;
+        self.blink = 2;
+    }
 }
 
 /// Camera shake: 0 to 1, squared into an offset. Knocks add to it, it
@@ -159,7 +170,8 @@ pub fn chase(
     let back = keys.pressed(KeyCode::KeyQ) || pads.iter().any(|p| p.pressed(GamepadButton::RightThumb));
     if let Some(mut blur) = blur {
         // Looking back, the road rushing by would drag the car's colour along.
-        let shutter = if back { 0.0 } else { settings.motion_blur };
+        let shutter = if back || chase.blink > 0 { 0.0 } else { settings.motion_blur };
+        chase.blink = chase.blink.saturating_sub(1);
         blur.shutter_angle = shutter;
     }
 

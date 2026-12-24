@@ -12,6 +12,7 @@ use crate::{
     hud::{UI_DIM, UI_PANEL, UI_RED},
     letters,
     level::{self, Level},
+    navi::{self, Navi, Picker, Place, cities},
     loading,
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
@@ -73,6 +74,8 @@ pub struct Game {
     pub headline: String,
     /// The race's result is up.
     pub results: bool,
+    /// The keys and the credits are up, over the main menu.
+    pub about: bool,
 }
 
 impl Game {
@@ -83,6 +86,11 @@ impl Game {
     /// Where on the autobahn to start, km from its beginning.
     pub fn autobahn_from(&self) -> f64 {
         self.way().stops().get(self.from).map_or(self.left_at, |s| s.km)
+    }
+
+    /// The same for the navigation.
+    pub fn departure(&self) -> Place {
+        Place { way: self.road, side: 1.0, t: self.way().at(self.autobahn_from() * 1000.0) }
     }
 
     /// Whether one stopped on the way chosen, and can go on.
@@ -237,6 +245,7 @@ enum Item {
     Stadium,
     Autobahn,
     From,
+    To,
     Departs,
     Rivals,
     Laps,
@@ -246,6 +255,8 @@ enum Item {
     Graphics,
     Screen,
     Sound,
+    About,
+    Back,
     Quit,
     Tempomat,
     Resume,
@@ -253,15 +264,30 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::From, Item::Departs, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::From, Item::To, Item::Departs, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::About, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
-const PAUSE_AUTOBAHN: &[Item] = &[Item::Resume, Item::Restart, Item::Tempomat, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
+const PAUSE_AUTOBAHN: &[Item] = &[Item::Resume, Item::Restart, Item::To, Item::Tempomat, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
+const ABOUT: &[Item] = &[Item::Back];
+
+const KEYS: &str = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back\n\
+                    R: back on the road     Esc: pause     F or pad X: jump     V: ball camera (stadium)\n\
+                    Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
+                    Drifting and slipstreaming fill the boost.     H or pad right: next handling\n\
+                    Autobahn: N or pad Select: navigation     X or pad left: tempomat     + and - or pad up and down: its speed\n\
+                    F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
+
+/// Whose work is in this.
+const CREDITS: &str = "The autobahnen, their junctions, limits, cameras, tunnels and bridges, and the cities:\n\
+                       © OpenStreetMap contributors, under the Open Database License (openstreetmap.org/copyright)\n\
+                       Heights: EU-DEM, produced using Copernicus data and information funded by the European Union\n\
+                       Borders: Natural Earth (public domain)     Letters: Hack\n\
+                       Made with Bevy (engine) and Avian (physics)";
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
 
 /// The menu that is up, if any.
 fn items(game: &Game) -> &'static [Item] {
     if game.mode == Mode::Menu {
-        MAIN
+        if game.about { ABOUT } else { MAIN }
     } else if game.results {
         RESULTS
     } else if game.paused {
@@ -272,7 +298,7 @@ fn items(game: &Game) -> &'static [Item] {
 }
 
 impl Item {
-    fn label(self, game: &Game, race: &Race, graphics: &Graphics, mood: Mood, muted: bool, tempomat: &Tempomat) -> String {
+    fn label(self, game: &Game, race: &Race, graphics: &Graphics, mood: Mood, muted: bool, tempomat: &Tempomat, navi: &Navi) -> String {
         match self {
             Item::Race => "Race".into(),
             Item::TimeTrial => "Time trial".into(),
@@ -288,6 +314,9 @@ impl Item {
                 Some(city) => format!("  from    < {} >", city.name),
                 None => format!("  from    < on from km {:.0} >", game.left_at),
             },
+            Item::To => format!("  to      < {} >", navi.goal.as_deref().unwrap_or("nowhere, just drive")),
+            Item::About => "Keys and credits".into(),
+            Item::Back => "Back".into(),
             Item::Departs => format!("  at      < {:02}:{:02} >", game.hour as u32, (game.hour.fract() * 60.0) as u32),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
@@ -330,15 +359,19 @@ fn choose(
     mut race: ResMut<Race>,
     mut wanted: ResMut<Wanted>,
     mut muted: ResMut<Muted>,
-    (mut graphics, mut mood, mut tempomat): (ResMut<Graphics>, ResMut<Mood>, ResMut<Tempomat>),
+    (mut graphics, mut mood, mut tempomat, mut navi, mut picker): (ResMut<Graphics>, ResMut<Mood>, ResMut<Tempomat>, ResMut<Navi>, ResMut<Picker>),
     mut clock: ResMut<Time<Virtual>>,
     mut exit: MessageWriter<AppExit>,
     (mut commands, player): (Commands, Query<Entity, With<Player>>),
     mut stick: Local<bool>,
 ) {
+    if picker.busy {
+        return;
+    }
     let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
     let key = |list: &[KeyCode]| list.iter().any(|k| keys.just_pressed(*k));
     if key(&[KeyCode::Escape]) || pad(GamepadButton::Start) {
+        game.about = false;
         if game.mode != Mode::Menu && !game.results {
             game.paused = !game.paused;
             menu.at = 0;
@@ -393,6 +426,19 @@ fn choose(
             let n = game.way().stops().len() as i32 + game.can_go_on() as i32;
             game.from = (game.from as i32 + step).rem_euclid(n) as usize;
         }
+        Item::To if left || right => {
+            // Through all there are, and nowhere.
+            let all: Vec<Option<&str>> = std::iter::once(None).chain(cities().keys().map(|c| Some(*c))).collect();
+            let k = all.iter().position(|c| *c == navi.goal.as_deref()).unwrap_or(0) as i32;
+            navi.go(all[(k + step).rem_euclid(all.len() as i32) as usize].map(str::to_string));
+        }
+        Item::To if go => {
+            // There the list is over the road; the menu goes.
+            if game.mode == Mode::Autobahn {
+                game.paused = false;
+            }
+            picker.show(navi.goal.as_deref());
+        }
         // On the hour, wherever one stopped in between.
         Item::Departs if step != 0 => game.hour = (if step > 0 { game.hour.floor() + 1.0 } else { game.hour.ceil() - 1.0 }).rem_euclid(24.0),
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
@@ -423,6 +469,14 @@ fn choose(
             Item::Playground => wanted.0 = Some(Mode::Playground),
             Item::Stadium => wanted.0 = Some(Mode::Stadium),
             Item::Autobahn => wanted.0 = Some(Mode::Autobahn),
+            Item::About => {
+                game.about = true;
+                menu.at = 0;
+            }
+            Item::Back => {
+                game.about = false;
+                menu.at = MAIN.iter().position(|i| *i == Item::About).unwrap_or(0);
+            }
             Item::Resume => {
                 game.paused = false;
                 clock.unpause();
@@ -445,7 +499,7 @@ fn show(
     game: Res<Game>,
     race: Res<Race>,
     muted: Res<Muted>,
-    (graphics, mood, tempomat): (Res<Graphics>, Res<Mood>, Res<Tempomat>),
+    (graphics, mood, tempomat, navi): (Res<Graphics>, Res<Mood>, Res<Tempomat>, Res<Navi>),
     racers: Query<(&Racer, Has<Player>)>,
     roots: Query<Entity, With<MenuRoot>>,
     mut images: ResMut<Assets<Image>>,
@@ -453,7 +507,7 @@ fn show(
     mut drawn: Local<String>,
 ) {
     let list = items(&game);
-    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, *mood, muted.0, &tempomat)).collect();
+    let labels: Vec<String> = list.iter().map(|i| i.label(&game, &race, &graphics, *mood, muted.0, &tempomat, &navi)).collect();
     let mut standings: Vec<_> = if game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings
@@ -534,26 +588,29 @@ fn show(
                         .with_child(text(18.0, if on { Color::WHITE } else { UI_DIM }, label));
                 }
             });
-            if main {
+            if main && !game.about {
                 let best = score::record(game.track, game.style).map_or("no lap on record on this track yet".into(), |t| format!("best lap on this track {}", clock(t)));
                 let best = match list[menu.at.min(list.len() - 1)] {
                     Item::Handling => game.style.words().into(),
                     Item::Autobahn | Item::From => format!("{:.0} km, past {} cities", game.way().length() * route::SCALE, game.way().stops().len()),
                     Item::Departs => "a day lasts 48 minutes, and the weather comes as it comes".into(),
                     Item::Light => "on the circuits, the playground and in the stadium".into(),
+                    Item::To => navi.goal.as_ref().and_then(|goal| {
+                        let from = game.departure();
+                        let route = navi::find(Place { side: navi::better(from, goal)?, ..from }, goal)?;
+                        Some(format!("{:.0} km, {}     Enter: the list", navi::real(route.far), route.via().join(" > ")))
+                    }).unwrap_or("Enter: the list of cities. The navigation leads there.".into()),
                     _ => best,
                 };
                 root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
             }
-            let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
-                        Gamepad: triggers, left stick, A handbrake, B boost, Y back on the road, Start pause\n\
-                        Drifting and slipstreaming fill the boost.     F or pad X: jump     V: ball camera (stadium)     H or pad right: next handling\n\
-                        Autobahn: X or pad left: tempomat     + and - or pad up and down: its speed\n\
-                        F1 tuning  F2 telemetry  B bot drives  T proving ground (Heimring)";
+            let help = if game.about { format!("{KEYS}\n\n{CREDITS}") } else if main { "Arrows and Enter, or the mouse".into() } else { KEYS.to_string() };
+            let (size, bright, pad, back) = if game.about { (15.0, 0.95, 14, Color::srgba(0.02, 0.025, 0.04, 0.86)) } else { (13.0, 0.75, 0, Color::NONE) };
             root.spawn((
-                text(13.0, Color::srgba(1.0, 1.0, 1.0, 0.75), help.into()),
+                text(size, Color::srgba(1.0, 1.0, 1.0, bright), help),
                 TextLayout::justify(if main { Justify::Left } else { Justify::Center }),
-                Node { margin: UiRect::top(px(if main { 10 } else { 22 })), ..default() },
+                Node { margin: UiRect::top(px(if main { 10 } else { 22 })), padding: UiRect::all(px(pad)), border_radius: BorderRadius::all(px(8)), ..default() },
+                BackgroundColor(back),
             ));
         });
 }
@@ -627,6 +684,8 @@ mod tests {
             .init_resource::<Muted>()
             .init_resource::<Graphics>()
             .init_resource::<Tempomat>()
+            .init_resource::<Navi>()
+            .init_resource::<Picker>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
             .insert_resource(Game { mode, hour: 10.0, ..default() })
@@ -658,12 +717,12 @@ mod tests {
     #[test]
     fn choices_change_and_come_round() {
         let mut app = app(Mode::Menu);
-        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Autobahn, Item::From, Item::Departs] {
+        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Autobahn, Item::From, Item::To, Item::Departs] {
             let at = MAIN.iter().position(|i| *i == item).unwrap();
             app.world_mut().resource_mut::<Menu>().at = at;
             let label = |app: &App| {
                 let w = app.world();
-                item.label(w.resource::<Game>(), w.resource::<Race>(), w.resource::<Graphics>(), *w.resource::<Mood>(), w.resource::<Muted>().0, w.resource::<Tempomat>())
+                item.label(w.resource::<Game>(), w.resource::<Race>(), w.resource::<Graphics>(), *w.resource::<Mood>(), w.resource::<Muted>().0, w.resource::<Tempomat>(), w.resource::<Navi>())
             };
             let before = label(&app);
             press(&mut app, KeyCode::ArrowRight);

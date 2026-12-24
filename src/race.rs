@@ -72,11 +72,13 @@ pub struct Race {
     /// Not one race but a cup, and how that stands.
     pub cup: bool,
     pub standing: Standing,
+    /// The best place in a cup so far, against each strength; 0 is none yet.
+    pub cups: [usize; Skill::ALL.len()],
 }
 
 impl Default for Race {
     fn default() -> Self {
-        Self { phase: Phase::Off, clock: 0.0, laps: 3, skill: Skill::default(), cup: false, standing: Standing::default() }
+        Self { phase: Phase::Off, clock: 0.0, laps: 3, skill: Skill::default(), cup: false, standing: Standing::default(), cups: default() }
     }
 }
 
@@ -84,6 +86,17 @@ impl Race {
     /// The race of the cup that is on, from 0, if it is one.
     pub fn round(&self) -> Option<usize> {
         self.cup.then_some(self.standing.round)
+    }
+
+    /// The best place in a cup against rivals like these.
+    pub fn best(&mut self) -> &mut usize {
+        &mut self.cups[Skill::ALL.iter().position(|s| *s == self.skill).unwrap_or(0)]
+    }
+
+    /// The cup is over, and one came in at that place.
+    pub fn note(&mut self, place: usize) {
+        let best = self.best();
+        *best = if *best == 0 { place } else { place.min(*best) };
     }
 }
 

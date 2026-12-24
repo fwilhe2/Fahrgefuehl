@@ -47,6 +47,8 @@ struct Saved {
     skill: usize,
     laps: u32,
     cup: bool,
+    /// The best place in a cup, against each strength.
+    cups: [usize; 3],
     mood: Mood,
     /// The circuit, by its key.
     track: String,
@@ -69,7 +71,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, loud: Loudness::default().level, paint: 0, skill: 1, laps: 3, cup: false, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, loud: Loudness::default().level, paint: 0, skill: 1, laps: 3, cup: false, cups: [0; 3], mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
     }
 }
 
@@ -116,6 +118,7 @@ fn load(mut graphics: ResMut<Graphics>, mut loud: ResMut<Loudness>, mut game: Re
     // `RACING_TO=KÖLN` for this run.
     navi.go(Some(std::env::var("RACING_TO").unwrap_or(saved.to)).filter(|to| cities().contains_key(to.as_str())));
     race.skill = Skill::ALL[saved.skill.min(2)];
+    race.cups = saved.cups;
     race.laps = saved.laps.clamp(1, 9);
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
         race.laps = laps;
@@ -146,8 +149,10 @@ fn keep(graphics: Res<Graphics>, loud: Res<Loudness>, game: Res<Game>, race: Res
         skill: Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1),
         laps: race.laps,
         cup: race.cup,
+        cups: race.cups,
         mood: *mood,
-        track: TRACKS[game.track].key.into(),
+        // In a cup it is on its way round all of them.
+        track: TRACKS[if game.mode == Mode::Race && race.cup { race.standing.home } else { game.track }].key.into(),
         left_at: game.left_at,
         left_on: game.left_on.clone(),
         road: route::ways()[game.road].key.clone(),

@@ -258,7 +258,11 @@ impl Item {
         match self {
             Item::Many(list) => list.words(None, &t.game, &t.navi),
             Item::Start if page == Page::Drive(Mode::Autobahn) => (if t.navi.goal.is_some() { List::Goal } else { List::Way }).words(None, &t.game, &t.navi),
-            Item::Event | Item::Start if page == Page::Drive(Mode::Race) && t.race.cup => format!("a race on each of the {} tracks, and points for every place", TRACKS.len()),
+            Item::Event | Item::Start if page == Page::Drive(Mode::Race) && t.race.cup => {
+                let best = t.race.cups[which(&Skill::ALL, t.race.skill)];
+                let so_far = if best > 0 { format!("best place against these rivals: {}", nth(best)) } else { "points for every place".into() };
+                format!("a race on each of the {} tracks     {so_far}", TRACKS.len())
+            }
             Item::Event => "one track, and the first over the line wins".into(),
             Item::Start if page.items(Mode::Menu, None).contains(&Item::Track) => track(),
             Item::Track => track(),
@@ -331,7 +335,7 @@ pub fn choose(
     mut exit: MessageWriter<AppExit>,
     spots: Query<(&Spot, &ComputedNode, &UiGlobalTransform)>,
     curtain: Query<(), With<Curtain>>,
-    (mut commands, players, racers): (Commands, Query<Entity, With<Player>>, Query<&Racer>),
+    (mut commands, players, racers): (Commands, Query<Entity, With<Player>>, Query<(&Racer, Has<Player>)>),
     (windows, bot, mut here): (Query<&Window>, Res<Bot>, Local<bool>),
 ) {
     // Not through the curtain, nor when one is on the way already.
@@ -343,6 +347,14 @@ pub fn choose(
     if menu.first != up {
         *menu = Menu { first: up, ..default() };
         asked.let_go();
+        if up == Some(Page::Results)
+            && t.game.mode == Mode::Race
+            && t.race.round() == Some(TRACKS.len() - 1)
+            && let Some((me, _)) = racers.iter().find(|r| r.1)
+        {
+            let place = 1 + racers.iter().filter(|(r, _)| t.race.standing.order(r, me).is_lt()).count();
+            t.race.note(place);
+        }
         if up == Some(Page::Home) {
             // Where one was last.
             menu.at = which(Page::Home.items(t.game.mode, None), Item::Open(Page::Drive(t.game.last)));
@@ -460,7 +472,7 @@ pub fn choose(
         Item::Restart => wanted.0 = Some(t.game.mode),
         Item::Photo => t.photo.on = true,
         Item::Next => {
-            t.race.standing.next(racers.iter());
+            t.race.standing.next(racers.iter().map(|r| r.0));
             t.game.track = t.race.standing.round % TRACKS.len();
             wanted.0 = Some(Mode::Race);
         }
@@ -1085,6 +1097,10 @@ mod tests {
     fn a_cup_goes_to_every_track() {
         let mut app = app(Mode::Menu);
         app.world_mut().resource_mut::<Game>().track = 3;
+        // Second every time, and nobody else there to add up.
+        let me = app.world_mut().query_filtered::<Entity, With<Player>>().iter(app.world()).next();
+        let me = me.unwrap_or_else(|| app.world_mut().spawn(Player).id());
+        app.world_mut().entity_mut(me).insert(Racer::at(2));
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::ArrowDown);
         assert_eq!(app.world().resource::<Menu>().at, row(&app, Item::Event));
@@ -1104,6 +1120,13 @@ mod tests {
             press(&mut app, KeyCode::Enter);
         }
         assert_eq!((wanted(&app), app.world().resource::<Game>().track), (Some(Mode::Menu), 3));
+        let race = app.world_mut().resource_mut::<Race>().into_inner();
+        assert_eq!((*race.best(), race.standing.points(&Racer::at(2))), (1, 35), "alone one is first");
+        race.note(3);
+        race.skill = Skill::Easy;
+        race.note(3);
+        race.note(4);
+        assert_eq!(race.cups, [3, 1, 0], "the best counts, against each strength");
     }
 
     /// Back where there is nothing to go back to: near the way out, not out.

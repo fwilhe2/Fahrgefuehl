@@ -25,7 +25,7 @@ use crate::{
     score,
     settings::{Graphics, Quality},
     sky::Mood,
-    sound::Muted,
+    sound::{LEVELS, Loudness},
     tempomat::Tempomat,
     tracks::TRACKS,
 };
@@ -132,7 +132,7 @@ pub struct Things<'w> {
     race: ResMut<'w, Race>,
     graphics: ResMut<'w, Graphics>,
     mood: ResMut<'w, Mood>,
-    muted: ResMut<'w, Muted>,
+    loud: ResMut<'w, Loudness>,
     tempomat: ResMut<'w, Tempomat>,
     navi: ResMut<'w, Navi>,
 }
@@ -190,7 +190,7 @@ impl Item {
             Item::Paint => few(&PAINTS.map(|p| p.0), t.game.paint),
             Item::Graphics => few(&["Low", "Medium", "High"], which(&Quality::ALL, t.graphics.quality)),
             Item::Screen => few(&["Window", "Full screen"], t.graphics.fullscreen as usize),
-            Item::Sound => few(&["On", "Off"], t.muted.0 as usize),
+            Item::Sound => few(&["Off", LEVELS[0].0, LEVELS[1].0, LEVELS[2].0], if t.loud.off { 0 } else { t.loud.level + 1 }),
             Item::Many(list) => Kind::Many(list),
             _ => Kind::Press,
         }
@@ -207,7 +207,7 @@ impl Item {
             Item::Paint => t.game.paint = n,
             Item::Graphics => t.graphics.quality = Quality::ALL[n],
             Item::Screen => t.graphics.fullscreen = n == 1,
-            Item::Sound => t.muted.0 = n == 1,
+            Item::Sound => (t.loud.off, t.loud.level) = (n == 0, if n == 0 { t.loud.level } else { n - 1 }),
             _ => {}
         }
     }
@@ -260,7 +260,7 @@ impl Item {
             }
             .into(),
             Item::Screen => "F11 does that anywhere".into(),
-            Item::Sound => "M does that anywhere".into(),
+            Item::Sound => "M turns it off and on anywhere".into(),
             Item::Restart => "from the beginning".into(),
             _ => String::new(),
         }
@@ -502,7 +502,7 @@ pub fn show(
     let now = up.map_or(String::new(), |up| {
         let g = &t.game;
         let drive = (g.track, g.road, g.from, g.hour, g.style, g.paint, &t.navi.goal);
-        format!("{up:?}{:?}{} {:?} {:?}{drive:?}{:?}{}{:?}{:?}{}{}{}{table:?}", menu.then, menu.at, menu.over, asked.hand, t.race.skill, t.race.laps, *t.mood, *t.graphics, t.muted.0, t.tempomat.on, t.tempomat.kmh)
+        format!("{up:?}{:?}{} {:?} {:?}{drive:?}{:?}{}{:?}{:?}{:?}{}{}{table:?}", menu.then, menu.at, menu.over, asked.hand, t.race.skill, t.race.laps, *t.mood, *t.graphics, *t.loud, t.tempomat.on, t.tempomat.kmh)
     });
     if *drawn == now {
         return;
@@ -756,7 +756,7 @@ mod tests {
             .init_resource::<Asked>()
             .init_resource::<Menu>()
             .init_resource::<Race>()
-            .init_resource::<Muted>()
+            .init_resource::<Loudness>()
             .init_resource::<Graphics>()
             .init_resource::<Tempomat>()
             .init_resource::<Navi>()

@@ -220,7 +220,8 @@ torque curve and automatic gearbox; drag and downforce. On top, the arcade layer
 Sound is synthesised from the car's state, nothing is loaded: engine from
 the revs and throttle, tyre squeal from sliding, wind and road from speed,
 thumps on bump-stop hits, crunch and scrape on walls, a low rush under
-boost, and the nearest rival's engine from its side. A pause is silent. Pitch and volume are
+boost, and the nearest rival's engine from its side. A pause is silent. How loud it all is, the
+settings say. Pitch and volume are
 on the tuning panel. Skid marks and smoke come from sliding tyres, dust
 from grass, spray from a wet road, sparks from walls, flames from the
 exhaust under boost; the

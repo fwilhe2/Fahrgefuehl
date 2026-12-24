@@ -13,7 +13,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{controls::Player, game::{Game, Mode}, handling::Style, navi::{Navi, cities}, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
+use crate::{controls::Player, game::{Game, Mode}, handling::Style, navi::{Navi, cities}, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Loudness, tempomat::Tempomat, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -41,6 +41,8 @@ struct Saved {
     quality: Quality,
     fullscreen: bool,
     muted: bool,
+    /// Which level of sound, when it is on.
+    loud: usize,
     paint: usize,
     skill: usize,
     laps: u32,
@@ -66,7 +68,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, loud: Loudness::default().level, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
     }
 }
 
@@ -85,7 +87,7 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>, mut tempomat: ResMut<Tempomat>, mut navi: ResMut<Navi>) {
+fn load(mut graphics: ResMut<Graphics>, mut loud: ResMut<Loudness>, mut game: ResMut<Game>, mut race: ResMut<Race>, mut mood: ResMut<Mood>, mut tempomat: ResMut<Tempomat>, mut navi: ResMut<Navi>) {
     let saved: Saved = std::fs::read_to_string(FILE).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
     // `RACING_QUALITY=low` for this run.
     graphics.quality = match std::env::var("RACING_QUALITY").as_deref() {
@@ -95,7 +97,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
         _ => saved.quality,
     };
     graphics.fullscreen = saved.fullscreen && !scripted();
-    muted.0 = saved.muted;
+    *loud = Loudness { off: saved.muted, level: saved.loud };
     game.paint = saved.paint;
     game.last = saved.drive;
     let track = std::env::var("RACING_LEVEL").ok().unwrap_or(saved.track);
@@ -130,11 +132,12 @@ fn scripted() -> bool {
     ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_DAMAGE", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
-fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, navi: Res<Navi>, mut last: Local<Option<Saved>>) {
+fn keep(graphics: Res<Graphics>, loud: Res<Loudness>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, navi: Res<Navi>, mut last: Local<Option<Saved>>) {
     let now = Saved {
         quality: graphics.quality,
         fullscreen: graphics.fullscreen,
-        muted: muted.0,
+        muted: loud.off,
+        loud: loud.level,
         paint: game.paint,
         skill: Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1),
         laps: race.laps,

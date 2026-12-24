@@ -14,7 +14,7 @@ use std::{
 };
 
 use bevy::{
-    audio::{AddAudioSource, ChannelCount, Decodable, SampleRate, Source},
+    audio::{AddAudioSource, ChannelCount, Decodable, SampleRate, Source, Volume},
     prelude::*,
 };
 
@@ -475,15 +475,28 @@ impl Voice for CarVoice {
 #[derive(Resource)]
 struct CarSound(Arc<Mutex<Drive>>);
 
-/// `M`: sound off and on.
-#[derive(Resource, Default)]
-pub struct Muted(pub bool);
+/// How loud it all is; `M`: sound off and on.
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
+pub struct Loudness {
+    pub off: bool,
+    /// Which of [`LEVELS`] when it is on.
+    pub level: usize,
+}
+
+/// What the levels are called, and how loud they are.
+pub const LEVELS: [(&str, f32); 3] = [("Quiet", 0.25), ("Medium", 0.55), ("Full", 1.0)];
+
+impl Default for Loudness {
+    fn default() -> Self {
+        Self { off: false, level: LEVELS.len() - 1 }
+    }
+}
 
 pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Muted>().add_systems(Update, mute);
+        app.init_resource::<Loudness>().add_systems(Update, loudness);
         if wanted() {
             app.add_audio_source::<Synth>();
             let shared = Arc::new(Mutex::new(Drive::default()));
@@ -552,13 +565,14 @@ fn follow(
     }
 }
 
-fn mute(keys: Res<ButtonInput<KeyCode>>, mut muted: ResMut<Muted>, mut sinks: Query<&mut AudioSink>) {
+fn loudness(keys: Res<ButtonInput<KeyCode>>, mut loud: ResMut<Loudness>, mut sinks: Query<&mut AudioSink>) {
     if keys.just_pressed(KeyCode::KeyM) {
-        muted.0 = !muted.0;
+        loud.off = !loud.off;
     }
     for mut sink in &mut sinks {
-        if muted.is_changed() || sink.is_added() {
-            if muted.0 {
+        if loud.is_changed() || sink.is_added() {
+            sink.set_volume(Volume::Linear(LEVELS[loud.level.min(LEVELS.len() - 1)].1));
+            if loud.off {
                 sink.mute();
             } else {
                 sink.unmute();

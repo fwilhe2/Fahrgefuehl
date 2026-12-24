@@ -12,7 +12,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     circuit::clock,
-    controls::Player,
+    controls::{Bot, Player},
     game::{Game, Mode, PAINTS, Wanted, livery},
     hand::{Asked, Hand, Make, along, under},
     handling::Style,
@@ -332,7 +332,12 @@ pub fn choose(
     spots: Query<(&Spot, &ComputedNode, &UiGlobalTransform)>,
     curtain: Query<(), With<Curtain>>,
     (mut commands, players, racers): (Commands, Query<Entity, With<Player>>, Query<&Racer>),
+    (windows, bot, mut here): (Query<&Window>, Res<Bot>, Local<bool>),
 ) {
+    // Who goes to another window leaves the car: that is a pause, but only
+    // once, and not with the bot at the wheel.
+    let looking = windows.iter().any(|w| w.focused);
+    *here |= looking;
     // Not through the curtain, nor when one is on the way already.
     if picker.busy || t.photo.on || wanted.0.is_some() || !curtain.is_empty() {
         return;
@@ -348,7 +353,8 @@ pub fn choose(
         }
     }
     let Some(up) = up else {
-        if asked.pause {
+        if asked.pause || (*here && !looking && !bot.0) {
+            *here = looking;
             t.game.paused = true;
             clock.pause();
         }
@@ -824,6 +830,7 @@ mod tests {
             .init_resource::<Navi>()
             .init_resource::<Picker>()
             .init_resource::<Mood>()
+            .init_resource::<Bot>()
             .insert_resource(Wanted(None))
             .insert_resource(Game { mode, last: Mode::Race, hour: 10.0, ..default() })
             .add_systems(PreUpdate, (crate::hand::read, crate::picker::pick).chain())
@@ -1038,6 +1045,28 @@ mod tests {
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::Enter);
         assert_eq!(wanted(&app), Some(Mode::Race), "restart");
+    }
+
+    /// Another window comes to the front: the drive waits. It can go on
+    /// without the keyboard, and does not stop while the bot drives.
+    #[test]
+    fn a_drive_waits_for_who_looks_away() {
+        let look = |app: &mut App, here: bool| {
+            app.world_mut().query::<&mut Window>().single_mut(app.world_mut()).unwrap().focused = here;
+            app.update();
+        };
+        let mut app = app(Mode::Free);
+        look(&mut app, false);
+        assert!(app.world().resource::<Game>().paused && app.world().resource::<Time<Virtual>>().is_paused());
+        app.update();
+        push(&mut app, GamepadButton::South);
+        app.update();
+        assert!(!app.world().resource::<Game>().paused, "with the gamepad it goes on");
+        look(&mut app, true);
+        assert!(!app.world().resource::<Game>().paused);
+        app.world_mut().resource_mut::<Bot>().0 = true;
+        look(&mut app, false);
+        assert!(!app.world().resource::<Game>().paused, "the bot drives on");
     }
 
     /// Through a cup, from the page to the last results; and the circuit that

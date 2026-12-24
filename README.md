@@ -37,7 +37,8 @@ choose a row, left and right change it. A few choices are all in sight, and a
 click takes one; for many (cities, ways) Enter or a click opens a list, where
 one types a few letters, turns the wheel, or jumps from letter to letter with
 the bumpers. Esc, B or a right click go back. The menus and the instruments are
-drawn larger on a larger screen.
+drawn larger on a larger screen. A drive pauses when another window comes to
+the front, except with the bot at the wheel.
 
 There are:
 

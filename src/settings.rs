@@ -48,6 +48,12 @@ struct Saved {
     track: String,
     /// Where on the autobahn one stopped, km.
     left_at: f64,
+    /// On which way that was, and which is chosen, by their keys.
+    left_on: String,
+    road: String,
+    /// What time it was there, and when the next drive begins, h.
+    left_hour: f32,
+    hour: f32,
     style: Style,
     /// The tempomat: whether it is on, and at how many km/h.
     tempomat: (bool, u32),
@@ -55,7 +61,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, style: Style::default(), tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), left_hour: 10.0, hour: 10.0, style: Style::default(), tempomat: (false, 130) }
     }
 }
 
@@ -90,9 +96,13 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     game.track = TRACKS.iter().position(|t| t.key == track).unwrap_or(0);
     // An hour is long: the menu offers to go on.
     game.left_at = saved.left_at;
+    game.road = route::named(&saved.road);
+    let on = game.left_at > 0.0 && saved.left_on == route::ways()[game.road].key;
+    (game.left_on, game.left_hour) = (saved.left_on, saved.left_hour.rem_euclid(24.0));
+    game.hour = if on { game.left_hour } else { saved.hour.rem_euclid(24.0) };
     // `RACING_HANDLING=loose` for this run.
     game.style = std::env::var("RACING_HANDLING").ok().and_then(|k| Style::named(&k)).unwrap_or(saved.style);
-    game.from = if saved.left_at > 0.0 { route::stops().len() } else { 0 };
+    game.from = if on { route::ways()[game.road].stops().len() } else { 0 };
     (tempomat.on, tempomat.kmh) = (saved.tempomat.0, saved.tempomat.1.clamp(Tempomat::SLOWEST, Tempomat::FASTEST));
     race.skill = Skill::ALL[saved.skill.min(2)];
     race.laps = saved.laps.clamp(1, 9);
@@ -109,7 +119,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
 fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, mut last: Local<Option<Saved>>) {
@@ -123,6 +133,10 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         mood: *mood,
         track: TRACKS[game.track].key.into(),
         left_at: game.left_at,
+        left_on: game.left_on.clone(),
+        road: route::ways()[game.road].key.clone(),
+        left_hour: game.left_hour,
+        hour: game.hour,
         style: game.style,
         tempomat: (tempomat.on, tempomat.kmh),
     };
@@ -303,5 +317,13 @@ mod tests {
                 assert!(at.xy().abs().max_element() < 0.93 && at.z > 0.0 && at.z < 1.0, "{corner} is at {at}");
             }
         }
+    }
+
+    /// A file from before there was more than one way still says where one was.
+    #[test]
+    fn old_settings_still_count() {
+        let saved: Saved = ron::from_str("(paint: 3, left_at: 191.0, mood: Rain)").unwrap();
+        assert!(saved.left_at == 191.0 && saved.paint == 3 && saved.hour == 10.0);
+        assert_eq!(route::ways()[route::named(&saved.left_on)].ends(), ("FLENSBURG", "KONSTANZ"));
     }
 }

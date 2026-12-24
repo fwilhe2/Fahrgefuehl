@@ -4,6 +4,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
+use serde::Deserialize;
 
 use crate::{
     landmarks,
@@ -11,7 +12,7 @@ use crate::{
     textures::{fbm, hash},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
 pub enum Kind {
     Windmill,
     TvTower,
@@ -20,41 +21,33 @@ pub enum Kind {
     Ruin,
     /// Kassel's Hercules, on his octagon and pyramid.
     Hercules,
+    /// Cologne's cathedral, and Ulm's minster with its one spire.
+    Dom,
+    Muenster,
+    /// Berlin's television tower.
+    Alex,
+    /// Frankfurt's towers.
+    Skyline,
+    /// Munich's stadium.
+    Arena,
+    /// The winding tower of a coal mine.
+    Colliery,
+    /// A power station's cooling towers.
+    Cooling,
 }
 
 /// Something to be seen: where along the way (km), how far right of it (m),
 /// and the hill it stands on: how high and how wide, m.
+#[derive(Deserialize)]
 pub struct Sight {
     pub kind: Kind,
     pub km: f64,
     pub aside: f32,
     pub hill: (f32, f32),
+    /// Its place in the road's formula.
+    #[serde(skip)]
+    pub t: f64,
 }
-
-const fn sight(kind: Kind, km: f64, aside: f32, high: f32, wide: f32) -> Sight {
-    Sight { kind, km, aside, hill: (high, wide) }
-}
-
-pub const SIGHTS: [Sight; 17] = [
-    sight(Kind::Windmill, 4.4, 95.0, 0.0, 1.0),
-    sight(Kind::Windmill, 21.5, -105.0, 0.0, 1.0),
-    sight(Kind::TvTower, 30.6, -470.0, 0.0, 1.0),
-    sight(Kind::Cranes, 31.7, 210.0, 0.0, 1.0),
-    sight(Kind::Cranes, 34.4, 180.0, 0.0, 1.0),
-    sight(Kind::Cranes, 34.7, -230.0, 0.0, 1.0),
-    sight(Kind::Windmill, 46.2, -100.0, 0.0, 1.0),
-    sight(Kind::TvTower, 61.3, 430.0, 0.0, 1.0),
-    sight(Kind::Castle, 75.5, 380.0, 95.0, 330.0),
-    sight(Kind::Castle, 87.6, -400.0, 90.0, 320.0),
-    sight(Kind::Hercules, 95.3, 560.0, 170.0, 620.0),
-    sight(Kind::Castle, 134.4, -400.0, 85.0, 330.0),
-    sight(Kind::Castle, 146.5, 370.0, 80.0, 300.0),
-    sight(Kind::TvTower, 163.6, -500.0, 60.0, 500.0),
-    sight(Kind::Castle, 173.0, 420.0, 130.0, 380.0),
-    // The Hegau's old volcanoes; the ruin is the Hohentwiel's.
-    sight(Kind::Ruin, 191.0, -430.0, 165.0, 330.0),
-    sight(Kind::Ruin, 194.0, 520.0, 235.0, 400.0),
-];
 
 /// A hill of its own shape at `d` metres from its middle: steep, with a
 /// little room on top.
@@ -73,6 +66,13 @@ impl Sight {
             Kind::Castle => castle(shape, at),
             Kind::Ruin => ruin(shape, at),
             Kind::Hercules => hercules(shape, at),
+            Kind::Dom => dom(shape, at),
+            Kind::Muenster => minster(shape, at),
+            Kind::Alex => alex(shape, at),
+            Kind::Skyline => skyline(shape, at),
+            Kind::Arena => arena(shape, at),
+            Kind::Colliery => colliery(shape, at),
+            Kind::Cooling => cooling(shape, at),
         }
     }
 }
@@ -201,6 +201,138 @@ fn hercules(shape: &mut Shape, at: Transform) {
         shape.cuboid(point * Transform::from_xyz(x, y, 0.0), size, copper);
     }
     shape.egg(point * Transform::from_xyz(0.0, 37.2, 0.0), Vec3::new(0.8, 1.1, 0.9), copper);
+}
+
+/// A Gothic tower: storeys that step back, then a spire, `high` in all.
+fn spire(shape: &mut Shape, at: Transform, wide: f32, high: f32, stone: Vec3) {
+    for (from, to, w) in [(-0.05, 0.28, 1.0), (0.28, 0.48, 0.88), (0.48, 0.62, 0.72)] {
+        shape.cuboid(at * Transform::from_xyz(0.0, high * (from + to) / 2.0, 0.0), Vec3::new(wide * w, high * (to - from), wide * w), stone);
+        for (x, z) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let corner = Vec3::new(x, 0.0, z) * wide * w * 0.5;
+            shape.round(at * Transform::from_translation(corner + Vec3::Y * high * from), wide * 0.09, 0.05, high * (to - from) * 1.35, 6, stone * 0.85);
+        }
+        for turn in 0..4 {
+            let face = at * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2 * turn as f32));
+            for x in [-0.2f32, 0.2] {
+                shape.cuboid(face * Transform::from_xyz(x * wide * w, high * (from + 0.55 * (to - from)), wide * w * 0.5), Vec3::new(wide * 0.2, high * (to - from) * 0.6, 0.3), srgb(0.10, 0.11, 0.12));
+            }
+        }
+    }
+    shape.round(at * Transform::from_xyz(0.0, high * 0.62, 0.0), wide * 0.36, 0.1, high * 0.38, 8, stone * 0.92);
+}
+
+/// The nave behind the towers, its roof along z.
+fn nave(shape: &mut Shape, at: Transform, long: f32, wide: f32, high: f32, stone: Vec3, roof: Vec3) {
+    let turned = at * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2));
+    landmarks::house_of(shape, turned, Vec3::new(long, high, wide), stone, roof);
+    landmarks::house_of(shape, turned, Vec3::new(long * 0.96, high * 0.5, wide * 1.8), stone * 0.95, roof);
+    for k in 0..(long / 8.0) as i32 {
+        for side in [-1.0f32, 1.0] {
+            let z = (k as f32 + 0.5) * 8.0 - long / 2.0;
+            shape.cuboid(at * Transform::from_xyz(side * wide * 0.92, high * 0.35, z), Vec3::new(1.4, high * 0.85, 1.2), stone * 0.85);
+            shape.round(at * Transform::from_xyz(side * wide * 0.92, high * 0.77, z), 0.8, 0.05, high * 0.25, 6, stone * 0.8);
+        }
+    }
+}
+
+fn dom(shape: &mut Shape, at: Transform) {
+    let stone = srgb(0.36, 0.34, 0.31);
+    for side in [-1.0f32, 1.0] {
+        spire(shape, at * Transform::from_xyz(side * 15.0, 0.0, 0.0), 21.0, 157.0, stone);
+    }
+    nave(shape, at * Transform::from_xyz(0.0, 0.0, 72.0), 126.0, 24.0, 45.0, stone, srgb(0.34, 0.42, 0.38));
+    nave(shape, at * Transform::from_xyz(0.0, 0.0, 88.0) * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)), 82.0, 22.0, 45.0, stone, srgb(0.34, 0.42, 0.38));
+    shape.round(at * Transform::from_xyz(0.0, 60.0, 88.0), 3.4, 0.1, 48.0, 8, srgb(0.30, 0.36, 0.33));
+}
+
+fn minster(shape: &mut Shape, at: Transform) {
+    let stone = srgb(0.62, 0.57, 0.48);
+    spire(shape, at, 24.0, 161.0, stone);
+    nave(shape, at * Transform::from_xyz(0.0, 0.0, 66.0), 108.0, 20.0, 40.0, stone, srgb(0.42, 0.24, 0.18));
+}
+
+fn alex(shape: &mut Shape, at: Transform) {
+    let (stone, steel) = (srgb(0.74, 0.73, 0.71), srgb(0.60, 0.63, 0.67));
+    shape.round(at * Transform::from_xyz(0.0, -3.0, 0.0), 14.0, 6.0, 30.0, 20, stone);
+    shape.round(at * Transform::from_xyz(0.0, 27.0, 0.0), 6.0, 3.2, 175.0, 16, stone);
+    shape.egg(at * Transform::from_xyz(0.0, 214.0, 0.0), Vec3::splat(16.0), steel);
+    shape.round(at * Transform::from_xyz(0.0, 210.0, 0.0), 16.2, 16.2, 3.0, 24, srgb(0.16, 0.19, 0.23));
+    for (y, high, wide, red) in [(229.0, 30.0, 2.6, false), (259.0, 26.0, 1.9, true), (285.0, 24.0, 1.4, false), (309.0, 26.0, 0.9, true), (335.0, 30.0, 0.5, false)] {
+        shape.round(at * Transform::from_xyz(0.0, y, 0.0), wide, wide * 0.85, high, 10, if red { srgb(0.80, 0.10, 0.07) } else { srgb(0.93, 0.93, 0.92) });
+    }
+}
+
+/// A tower of offices: glass between ribs of stone.
+fn office(shape: &mut Shape, at: Transform, size: Vec3, ribs: Vec3) {
+    let glass = srgb(0.16, 0.24, 0.32);
+    shape.cuboid(at * Transform::from_xyz(0.0, size.y / 2.0 - 2.0, 0.0), size + Vec3::Y * 4.0, glass);
+    for k in 0..=6 {
+        let f = k as f32 / 6.0 - 0.5;
+        shape.cuboid(at * Transform::from_xyz(f * size.x, size.y / 2.0, 0.0), Vec3::new(1.0, size.y, size.z + 1.0), ribs);
+        shape.cuboid(at * Transform::from_xyz(0.0, size.y / 2.0, f * size.z), Vec3::new(size.x + 1.0, size.y, 1.0), ribs);
+    }
+    for floor in 1..(size.y / 12.0) as i32 {
+        shape.cuboid(at * Transform::from_xyz(0.0, 12.0 * floor as f32, 0.0), Vec3::new(size.x + 0.7, 1.4, size.z + 0.7), ribs);
+    }
+}
+
+fn skyline(shape: &mut Shape, at: Transform) {
+    let (pale, grey, red) = (srgb(0.82, 0.82, 0.80), srgb(0.55, 0.58, 0.60), srgb(0.52, 0.27, 0.22));
+    // Across and back, how wide and how high: the Messeturm has a point, the
+    // Commerzbank a mast.
+    for (x, z, wide, high, color) in [(-240.0, 60.0, 40.0, 215.0, red), (-60.0, 0.0, 44.0, 235.0, pale), (10.0, 70.0, 38.0, 186.0, grey), (60.0, -30.0, 30.0, 155.0, grey), (92.0, -30.0, 30.0, 155.0, grey), (130.0, 60.0, 42.0, 200.0, pale), (-120.0, 80.0, 40.0, 168.0, grey), (180.0, 10.0, 36.0, 142.0, pale), (-170.0, -10.0, 34.0, 130.0, grey), (230.0, 80.0, 38.0, 176.0, grey), (300.0, 30.0, 40.0, 120.0, pale)] {
+        office(shape, at * Transform::from_xyz(x, 0.0, z), Vec3::new(wide, high, wide), color);
+    }
+    shape.round(at * Transform::from_xyz(-240.0, 215.0, 60.0) * Transform::from_rotation(Quat::from_rotation_y(PI / 4.0)), 28.0, 0.2, 42.0, 4, red);
+    shape.round(at * Transform::from_xyz(-60.0, 235.0, 0.0), 1.6, 0.6, 62.0, 8, pale);
+}
+
+fn arena(shape: &mut Shape, at: Transform) {
+    // Cushions of white foil, row upon row, bulging in the middle.
+    let rows = 7;
+    for row in 0..rows {
+        let bulge = |r: i32| (PI * (0.18 + 0.64 * r as f32 / rows as f32)).sin();
+        let turned = at.with_scale(Vec3::new(1.22, 1.0, 1.0)) * Transform::from_xyz(0.0, 7.0 * row as f32, 0.0);
+        shape.round(turned, 104.0 * bulge(row), 104.0 * bulge(row + 1), 6.6, 48, srgb(0.90, 0.91, 0.93) * (0.92 + 0.08 * (row % 2) as f32));
+    }
+    shape.round(at.with_scale(Vec3::new(1.22, 1.0, 1.0)) * Transform::from_xyz(0.0, 46.0, 0.0), 62.0, 56.0, 3.0, 48, srgb(0.40, 0.42, 0.45));
+}
+
+fn colliery(shape: &mut Shape, at: Transform) {
+    let (steel, brick) = (srgb(0.42, 0.13, 0.10), srgb(0.46, 0.23, 0.17));
+    // The two pairs of legs, and the wheels on top.
+    for side in [-1.0f32, 1.0] {
+        for (foot, top) in [(-16.0f32, -3.0f32), (24.0, 3.0)] {
+            let (a, b) = (Vec3::new(side * 6.0, -2.0, foot), Vec3::new(side * 4.0, 52.0, top));
+            shape.cuboid(at * Transform::from_translation((a + b) / 2.0).with_rotation(Quat::from_rotation_arc(Vec3::Y, (b - a).normalize())), Vec3::new(1.6, a.distance(b), 1.6), steel);
+        }
+        let wheel = at * Transform::from_xyz(side * 2.4, 54.0, 0.0) * Transform::from_rotation(Quat::from_rotation_z(-FRAC_PI_2));
+        shape.round(wheel, 4.4, 4.4, 0.6, 20, steel * 0.7);
+    }
+    for y in [14.0, 28.0, 42.0, 52.0] {
+        shape.cuboid(at * Transform::from_xyz(0.0, y, 3.0 * (1.0 - y / 52.0)), Vec3::new(12.0, 1.0, 34.0 * (1.0 - y / 60.0) + 4.0), steel);
+    }
+    for (x, z, size) in [(-34.0, 6.0, Vec3::new(30.0, 16.0, 40.0)), (34.0, 0.0, Vec3::new(34.0, 22.0, 26.0)), (0.0, 44.0, Vec3::new(60.0, 13.0, 18.0))] {
+        shape.cuboid(at * Transform::from_xyz(x, size.y / 2.0 - 1.0, z), size, brick);
+        shape.cuboid(at * Transform::from_xyz(x, size.y * 0.55, z), Vec3::new(size.x + 0.2, size.y * 0.4, size.z * 0.8), srgb(0.15, 0.18, 0.21));
+    }
+    shape.round(at * Transform::from_xyz(58.0, -2.0, 24.0), 3.4, 2.4, 64.0, 14, brick);
+}
+
+fn cooling(shape: &mut Shape, at: Transform) {
+    let stone = srgb(0.66, 0.65, 0.62);
+    // Waisted, as such towers are.
+    let wide = |f: f32| 24.0 + 26.0 * (f - 0.74).powi(2) * 1.9;
+    for (x, z) in [(-115.0, 0.0), (0.0, 30.0), (115.0, 0.0)] {
+        for k in 0..9 {
+            let (a, b) = (k as f32 / 9.0, (k + 1) as f32 / 9.0);
+            shape.round(at * Transform::from_xyz(x, 128.0 * a - 1.0, z), wide(a), wide(b), 128.0 / 9.0, 28, stone * (0.92 + 0.08 * a));
+        }
+    }
+    for x in [-60.0, 60.0] {
+        shape.cuboid(at * Transform::from_xyz(x, 34.0, 95.0), Vec3::new(46.0, 74.0, 44.0), srgb(0.55, 0.58, 0.60));
+        shape.round(at * Transform::from_xyz(x + 34.0, 0.0, 95.0), 6.0, 4.0, 165.0, 14, stone);
+    }
 }
 
 /// A sailing boat on the lake, its foot at the water.

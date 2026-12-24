@@ -1,71 +1,109 @@
-//! Where the autobahn goes, and how far along it a place is.
+//! Where the autobahns go, and how far along them a place is.
 //!
-//! The course is a formula of `t`, the way made due south (the world's −z).
-//! The road winds, so it is longer than that: [`along`] measures it, and
-//! every distance anybody gets to see, on a sign or in the corner of the
-//! screen, is that measure.
-
+//! The course of a road is a formula of `t`, the way made straight ahead (the
+//! world's −z, whatever the compass says there). The road winds, so it is
+//! longer than that: [`Way::along`] measures it, and every distance anybody
+//! gets to see, on a sign or in the corner of the screen, is that measure.
 //!
-//! It is the way from Flensburg to Konstanz, down the A7 and from Würzburg
-//! the A81, at a fifth of its length: about an hour's drive.
+//! What lies along a road is data. The first way, from Flensburg to Konstanz,
+//! is made by hand (`data/flensburg-konstanz.ron`); the others come from real
+//! maps by `tools/autobahnen.py` (`data/autobahnen.ron`): their cities, how
+//! high the land is, limits, bridges, tunnels and junctions. All are at a
+//! fifth of their length.
 
 use std::sync::OnceLock;
 
 use bevy::{math::DVec3, prelude::*};
+use serde::Deserialize;
 
-use crate::letters;
+use crate::{country, letters, sights::Sight};
+
+/// So many of the real metres are one here, up as well as along.
+pub const SCALE: f64 = 5.0;
 
 /// A city on the way.
+#[derive(Deserialize)]
 pub struct Stop {
-    pub name: &'static str,
-    /// From Flensburg, on our road, km.
+    pub name: String,
+    /// From the beginning, on our road, km.
     pub km: f64,
+    /// How much of a city one sees from the road, 0 to 1.
+    size: f32,
     /// Longitude and latitude.
     at: (f32, f32),
 }
 
-const fn stop(name: &'static str, real: f64, east: f32, north: f32) -> Stop {
-    Stop { name, km: real / 5.0, at: (east, north) }
+/// An autobahn, or several one after the other, from one end to the other.
+#[derive(Deserialize)]
+pub struct Way {
+    pub key: String,
+    pub name: String,
+    /// What lies beyond the border at either end, if it is a border.
+    pub abroad: (String, String),
+    /// Which autobahn it is from which km on.
+    roads: Vec<(f64, String)>,
+    /// The first and the last are only names on signs.
+    places: Vec<Stop>,
+    /// Its course on the map, a point every [`LINE`] km.
+    line: Vec<(f32, f32)>,
+    /// How high the land is in truth, m, every [`GROUND`] km.
+    ground: Vec<f32>,
+    /// The regions of `country` it leads through, each from which km on.
+    regions: Vec<(f64, String)>,
+    /// How much the road winds, climbs, and goes along with the wide swells of
+    /// the land: from which km on, blending into the next.
+    swings: Vec<(f64, (f64, f64, f64))>,
+    pub bridges: Vec<Span>,
+    pub tunnels: Vec<Tunnel>,
+    /// Where one may not drive as one likes: from and to, km, and how fast, km/h.
+    pub limits: Vec<(f64, f64, u32)>,
+    /// Where the speed is measured, km, and in which direction.
+    pub cameras: Vec<(f64, f32)>,
+    /// Where other autobahns cross, and what that is called.
+    pub crossings: Vec<(f64, String)>,
+    /// Their `t`.
+    #[serde(skip)]
+    pub junctions: Vec<f64>,
+    pub sights: Vec<Sight>,
+    /// Where there is a lake on the left, km from and to.
+    #[serde(default)]
+    lake: Option<(f64, f64)>,
+
+    /// The `t` it begins at. Every way has its own stretch of the formula, so
+    /// each has its own bends, woods and fields.
+    #[serde(skip)]
+    pub first: f64,
+    /// The road's length from its beginning to every row of the table.
+    #[serde(skip)]
+    lengths: Vec<f64>,
+    /// The regions again, as `country` counts them.
+    #[serde(skip)]
+    lands: Vec<(f64, usize)>,
 }
 
-/// From north to south, with how far they are from Flensburg in truth. The
-/// first and the last are only names on signs.
-const PLACES: [Stop; 19] = [
-    stop("KOLDING", -80.0, 9.47, 55.49),
-    stop("FLENSBURG", 0.0, 9.35, 54.78),
-    stop("SCHLESWIG", 35.0, 9.50, 54.52),
-    stop("RENDSBURG", 62.0, 9.70, 54.30),
-    stop("NEUMÜNSTER", 95.0, 9.93, 54.07),
-    stop("HAMBURG", 160.0, 9.93, 53.55),
-    stop("SOLTAU", 235.0, 9.90, 52.99),
-    stop("HANNOVER", 310.0, 9.90, 52.37),
-    stop("HILDESHEIM", 340.0, 10.00, 52.15),
-    stop("GÖTTINGEN", 425.0, 9.87, 51.54),
-    stop("KASSEL", 470.0, 9.53, 51.31),
-    stop("FULDA", 575.0, 9.72, 50.55),
-    stop("WÜRZBURG", 675.0, 9.98, 49.79),
-    stop("HEILBRONN", 775.0, 9.27, 49.14),
-    stop("STUTTGART", 825.0, 9.05, 48.78),
-    stop("ROTTWEIL", 925.0, 8.60, 48.17),
-    stop("SINGEN", 985.0, 8.84, 47.76),
-    stop("KONSTANZ", 1015.0, 9.17, 47.66),
-    stop("ZÜRICH", 1085.0, 8.54, 47.37),
-];
+const LINE: f64 = 1.6;
+const GROUND: f64 = 0.4;
+/// How far apart the ways begin: many pieces, and more than any is long.
+const APART: f64 = 1172.0 * PIECE;
 
-/// The cities one can start from.
-pub fn stops() -> &'static [Stop] {
-    &PLACES[1..PLACES.len() - 1]
+/// All the ways there are.
+pub fn ways() -> &'static [Way] {
+    static ALL: OnceLock<Vec<Way>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let read = "a file of ours, which the tests read";
+        let mut all: Vec<Way> = vec![ron::from_str(include_str!("../data/flensburg-konstanz.ron")).expect(read)];
+        all.extend(ron::from_str::<Vec<Way>>(include_str!("../data/autobahnen.ron")).expect(read));
+        for (i, way) in all.iter_mut().enumerate() {
+            way.first = i as f64 * APART;
+            way.measure();
+        }
+        all
+    })
 }
 
-/// The whole way, km.
-pub fn length() -> f64 {
-    stops().last().unwrap().km
-}
-
-/// The next cities from `km` on, going `way`.
-pub fn next(km: f64, way: f32) -> Vec<&'static Stop> {
-    let ahead = |s: &&Stop| (s.km - km) * way as f64 > 0.4;
-    if way > 0.0 { PLACES.iter().filter(ahead).collect() } else { PLACES.iter().rev().filter(ahead).collect() }
+/// The way called that, or the first.
+pub fn named(key: &str) -> usize {
+    ways().iter().position(|w| w.key == key).unwrap_or(0)
 }
 
 /// A place by longitude and latitude on a flat map, x east and z south.
@@ -73,61 +111,15 @@ fn flat((east, north): (f32, f32)) -> Vec2 {
     Vec2::new(east * 0.63, -north)
 }
 
-/// Where on that map one is at `km`.
-pub fn on_map(km: f64) -> Vec2 {
-    let i = PLACES.partition_point(|s| s.km <= km).clamp(1, PLACES.len() - 1);
-    let (a, b) = (&PLACES[i - 1], &PLACES[i]);
-    flat(a.at).lerp(flat(b.at), ((km - a.km) / (b.km - a.km)).clamp(0.0, 1.0) as f32)
-}
-
 /// What the map shows, from and to.
 pub fn chart() -> (Vec2, Vec2) {
     (flat((5.9, 55.05)), flat((15.0, 47.3)))
 }
 
-/// Germany's border, roughly, once round.
-const BORDER: [(f32, f32); 70] = [
-    (8.65, 54.90), (9.45, 54.82), (10.03, 54.50), (10.15, 54.35), (11.05, 54.42), (11.10, 54.05), (10.85, 53.95), (11.50, 54.00), (12.10, 54.18),
-    (12.55, 54.45), (13.40, 54.68), (13.70, 54.35), (13.75, 54.05), (14.20, 53.90), (14.25, 53.70), (14.40, 53.20), (14.15, 52.85), (14.60, 52.55),
-    (14.55, 52.30), (14.75, 52.05), (14.60, 51.80), (15.00, 51.30), (14.85, 50.90), (14.30, 51.00), (13.50, 50.70), (12.90, 50.42), (12.30, 50.20),
-    (12.10, 50.30), (12.50, 49.90), (12.40, 49.75), (12.90, 49.35), (13.80, 48.80), (13.45, 48.55), (12.75, 48.10), (13.00, 47.70), (12.20, 47.60),
-    (11.20, 47.40), (10.45, 47.45), (10.20, 47.35), (9.75, 47.58), (9.20, 47.64), (8.60, 47.62), (8.45, 47.75), (7.60, 47.57), (7.60, 48.10),
-    (8.10, 48.95), (7.40, 49.17), (6.55, 49.40), (6.40, 49.50), (6.10, 50.05), (6.25, 50.50), (6.00, 50.75), (6.20, 51.40), (5.95, 51.85),
-    (6.80, 51.95), (7.05, 52.25), (7.05, 52.65), (7.20, 53.00), (7.20, 53.30), (7.10, 53.62), (7.90, 53.72), (8.10, 53.45), (8.35, 53.45),
-    (8.50, 53.85), (8.75, 53.88), (9.15, 53.85), (8.85, 54.05), (8.65, 54.30), (8.95, 54.50), (8.70, 54.70),
-];
-
-/// The country, the road and its cities. `place` says where on the map a
-/// point of the picture is, 0 to 1 each way.
-pub fn map_image(place: impl Fn(Vec2) -> Vec2) -> Image {
-    let border: Vec<Vec2> = BORDER.iter().map(|p| flat(*p)).collect();
-    let road: Vec<Vec2> = stops().iter().map(|s| flat(s.at)).collect();
-    let to = |p: Vec2, a: Vec2, b: Vec2| p.distance(a.lerp(b, ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0)));
-    letters::picture(340, |uv| {
-        let p = place(uv);
-        let mut inside = false;
-        let mut edge = f32::MAX;
-        for (i, a) in border.iter().enumerate() {
-            let b = border[(i + 1) % border.len()];
-            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
-                inside = !inside;
-            }
-            edge = edge.min(to(p, *a, b));
-        }
-        let line = road.windows(2).map(|w| to(p, w[0], w[1])).fold(f32::MAX, f32::min);
-        let city = road.iter().map(|c| p.distance(*c)).fold(f32::MAX, f32::min);
-        if city < 0.10 {
-            [1.0, 1.0, 1.0, 1.0]
-        } else if line < 0.045 {
-            [0.55, 0.78, 1.0, 1.0]
-        } else if edge < 0.035 {
-            [0.85, 0.85, 0.85, 0.9]
-        } else if inside {
-            [0.45, 0.55, 0.42, 0.45]
-        } else {
-            [0.0; 4]
-        }
-    })
+/// Germany and its larger islands, each once round.
+fn borders() -> Vec<Vec<Vec2>> {
+    let rings: Vec<Vec<(f32, f32)>> = ron::from_str(include_str!("../data/germany.ron")).unwrap_or_default();
+    rings.into_iter().map(|r| r.into_iter().map(flat).collect()).collect()
 }
 
 /// Bends and hills: how wide each wave swings and how long it is (over 2π), m,
@@ -135,93 +127,33 @@ pub fn map_image(place: impl Fn(Vec2) -> Vec2) -> Image {
 const BENDS: [(f64, f64, f64); 3] = [(230.0, 910.0, 0.3), (85.0, 430.0, 1.1), (600.0, 5300.0, 2.0)];
 const HILLS: [(f64, f64, f64); 3] = [(15.0, 720.0, 0.4), (6.0, 310.0, 2.2), (26.0, 4100.0, 5.0)];
 
-/// How much the road winds, climbs, and goes along with the wide swells of
-/// the land: from `t` in km on, blending into the next.
-const SWINGS: [(f64, [f64; 3]); 13] = [
-    (0.0, [0.60, 0.30, 0.20]),
-    (28.0, [0.55, 0.10, 0.10]),
-    (38.0, [0.60, 0.35, 0.25]),
-    (52.0, [0.45, 0.15, 0.15]),
-    (66.0, [0.85, 0.75, 0.80]),
-    (86.0, [1.15, 1.25, 1.60]),
-    (101.0, [1.05, 1.15, 1.60]),
-    (118.0, [0.90, 0.90, 1.20]),
-    (137.0, [0.80, 0.75, 0.90]),
-    (150.0, [0.90, 0.95, 1.10]),
-    (163.0, [1.00, 1.05, 1.50]),
-    (180.0, [0.80, 0.50, 0.60]),
-    (190.0, [0.60, 0.12, 0.10]),
-];
-
-fn swing(t: f64) -> [f64; 3] {
-    let km = t / 1000.0;
-    let i = SWINGS.partition_point(|s| s.0 <= km).max(1) - 1;
-    // Over the first four kilometres after its mark.
-    let (now, before) = (SWINGS[i].1, SWINGS[i.max(1) - 1].1);
-    let f = ((km - SWINGS[i].0) / 4.0).clamp(0.0, 1.0);
-    let f = f * f * (3.0 - 2.0 * f);
-    std::array::from_fn(|k| before[k] + (now[k] - before[k]) * f)
-}
-
 fn wave((high, long, phase): (f64, f64, f64), t: f64) -> f64 {
     high * (t / long + phase).sin()
 }
 
-/// How far aside the road is `t` metres along (the world's −z).
-pub fn aside(t: f64) -> f64 {
-    swing(t)[0] * BENDS.iter().map(|w| wave(*w, t)).sum::<f64>()
-}
-
-pub fn slant(t: f64) -> f64 {
-    aside(t + 0.5) - aside(t - 0.5)
-}
-
-pub fn height(t: f64) -> f64 {
-    let [_, near, wide] = swing(t);
-    let mut y = near * (wave(HILLS[0], t) + wave(HILLS[1], t)) + wide * wave(HILLS[2], t);
-    for (span, middle) in spans() {
-        y += span.rise(t - middle);
-    }
-    for (tunnel, middle) in tunnels() {
-        y -= tunnel.dig * tunnel.deep(t - middle);
-    }
-    y
-}
-
 /// A bridge over a valley or a canal.
+#[derive(Deserialize)]
 pub struct Span {
     /// What it crosses.
-    pub name: &'static str,
+    pub name: String,
     km: f64,
     /// Half its length, m.
     pub half: f64,
     /// How far the road climbs to it out of the plain, and how deep the
     /// valley is under that, m.
-    raise: f64,
-    pub depth: f64,
+    lift: f64,
+    depth: f64,
     /// Half the river's width, m.
     pub water: f64,
+    /// Its middle's `t`.
+    #[serde(skip)]
+    pub middle: f64,
 }
-
-const fn span(name: &'static str, km: f64, half: f64, raise: f64, depth: f64, water: f64) -> Span {
-    Span { name, km, half, raise, depth, water }
-}
-
-const SPANS: [Span; 8] = [
-    span("NORD-OSTSEE-KANAL", 13.4, 430.0, 36.0, 2.0, 55.0),
-    span("WERRA", 91.7, 350.0, 0.0, 46.0, 24.0),
-    span("FULDA", 97.6, 340.0, 0.0, 42.0, 20.0),
-    span("SINN", 121.0, 400.0, 0.0, 50.0, 11.0),
-    span("MAIN", 137.0, 400.0, 0.0, 34.0, 46.0),
-    span("KOCHER", 150.6, 460.0, 0.0, 58.0, 12.0),
-    span("NECKAR", 156.0, 330.0, 0.0, 24.0, 32.0),
-    span("NECKAR", 183.4, 330.0, 0.0, 56.0, 11.0),
-];
 
 impl Span {
     /// How much higher the road is for it, `off` metres from its middle.
     fn rise(&self, off: f64) -> f64 {
-        self.raise * (1.0 - smoothstep(150.0, 1300.0, off.abs()))
+        self.lift * (1.0 - smoothstep(150.0, 1300.0, off.abs()))
     }
 
     /// How far the ground is below the road, and below the country's own
@@ -230,57 +162,24 @@ impl Span {
         let open = 1.0 - smoothstep(self.half - 90.0, self.half, off.abs());
         (open * (self.rise(off) + self.depth), open * self.depth)
     }
-
-    /// The river's level.
-    pub fn level(&self, middle: f64) -> f64 {
-        height(middle) - self.raise - self.depth - 1.5
-    }
 }
-
-/// Whether there is water `u` right of the road, or its bank.
-pub fn wet(t: f64, u: f32) -> bool {
-    lake(t, u) > 0.15 || spans().iter().any(|(span, middle)| (t - middle).abs() < span.water + 32.0)
-}
-
-/// Where one may not drive as one likes: from and to, km, and how fast, km/h.
-pub const LIMITS: [(f64, f64, u32); 9] = [
-    (12.6, 14.2, 100),
-    (28.0, 36.4, 120),
-    (32.8, 34.0, 80),
-    (61.0, 63.4, 120),
-    (93.0, 95.0, 100),
-    (134.0, 136.2, 120),
-    (159.0, 168.6, 120),
-    (166.6, 167.8, 80),
-    (196.4, 197.2, 100),
-];
-
-/// The limit at `km`, if there is any: the lowest that holds.
-pub fn limit(km: f64) -> Option<u32> {
-    LIMITS.iter().filter(|(from, to, _)| (*from..*to).contains(&km)).map(|l| l.2).min()
-}
-
-/// Where the speed is measured, km, and in which direction.
-pub const CAMERAS: [(f64, f32); 8] = [(13.9, 1.0), (30.2, 1.0), (35.1, 1.0), (31.0, -1.0), (94.3, 1.0), (135.6, -1.0), (161.2, 1.0), (164.4, -1.0)];
 
 /// How long a piece of road is, m: tunnels begin and end with one.
 pub const PIECE: f64 = 256.0;
 
+#[derive(Deserialize)]
 pub struct Tunnel {
-    pub name: &'static str,
+    pub name: String,
     km: f64,
     /// How many pieces long.
     pub long: i64,
     /// How far the road goes down for it, and how high the hill over it is, m.
     pub dig: f64,
     pub hill: f64,
+    /// Its middle's `t`.
+    #[serde(skip)]
+    pub middle: f64,
 }
-
-const TUNNELS: [Tunnel; 3] = [
-    Tunnel { name: "ELBTUNNEL", km: 33.4, long: 4, dig: 19.0, hill: 0.0 },
-    Tunnel { name: "ENGELBERGTUNNEL", km: 167.2, long: 4, dig: 0.0, hill: 19.0 },
-    Tunnel { name: "HOHENTWIEL", km: 196.8, long: 2, dig: 0.0, hill: 15.0 },
-];
 
 impl Tunnel {
     /// 1 in it, falling to 0 before it and after.
@@ -290,8 +189,8 @@ impl Tunnel {
     }
 
     /// Its first piece.
-    pub fn first(&self, middle: f64) -> i64 {
-        (middle / PIECE).round() as i64 - self.long / 2
+    pub fn first(&self) -> i64 {
+        (self.middle / PIECE).round() as i64 - self.long / 2
     }
 }
 
@@ -300,95 +199,294 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The bridges, each with its middle's `t`.
-pub fn spans() -> &'static [(Span, f64)] {
-    static ALL: OnceLock<Vec<(Span, f64)>> = OnceLock::new();
-    ALL.get_or_init(|| SPANS.into_iter().map(|s| { let t = at(s.km * 1000.0); (s, t) }).collect())
-}
-
-/// The tunnels, each with its middle's `t`.
-pub fn tunnels() -> &'static [(Tunnel, f64)] {
-    static ALL: OnceLock<Vec<(Tunnel, f64)>> = OnceLock::new();
-    ALL.get_or_init(|| TUNNELS.into_iter().map(|s| { let t = (at(s.km * 1000.0) / PIECE).round() * PIECE; (s, t) }).collect())
-}
-
-/// Whether piece `k` runs underground.
-pub fn underground(k: i64) -> bool {
-    tunnels().iter().any(|(tunnel, middle)| (tunnel.first(*middle)..tunnel.first(*middle) + tunnel.long).contains(&k))
-}
-
-/// Whether piece `k` is in the cutting before a tunnel, or in one.
-pub fn in_cutting(k: i64) -> bool {
-    (k - 2..=k + 2).any(underground)
-}
-
-/// Whether piece `k` has some of a bridge in it.
-pub fn on_bridge(k: i64) -> bool {
-    let middle = (k as f64 + 0.5) * PIECE;
-    spans().iter().any(|(span, at)| (middle - at).abs() < span.half + PIECE / 2.0)
-}
-
-/// The lake on the left at the end of the way: how much of it there is `u`
-/// right of the road, and its level.
+/// The lake's level.
 pub const LAKE: f32 = -7.0;
 
-pub fn lake(t: f64, u: f32) -> f32 {
-    let km = along(t) / 1000.0;
-    let shore = smoothstep(199.0, 200.2, km) * (1.0 - smoothstep(206.5, 208.0, km));
-    (shore * smoothstep(55.0, 120.0, -u as f64) * (1.0 - smoothstep(3300.0, 4300.0, -u as f64))) as f32
-}
-
-/// The wide swells alone, which the country shares with the road.
-pub fn swell(t: f64) -> f64 {
-    swing(t)[2] * wave(HILLS[2], t)
-}
-
-/// Along the road, level.
-pub fn forward(t: f64) -> DVec3 {
-    DVec3::new(slant(t), 0.0, -1.0).normalize()
-}
-
-/// The table of lengths: from where to where, and how far apart, m.
+/// The table of lengths: from where to where of the way, and how far apart, m.
 const TABLE: (f64, f64, f64) = (-60_000.0, 280_000.0, 32.0);
 
-/// The road's length from `t` = 0 to every row of the table.
-fn table() -> &'static Vec<f64> {
-    static LENGTHS: OnceLock<Vec<f64>> = OnceLock::new();
-    LENGTHS.get_or_init(|| {
+impl Way {
+    /// Works out what the data doesn't say: lengths, and where along the
+    /// formula everything is.
+    fn measure(&mut self) {
+        self.lands = self.regions.iter().map(|(km, name)| (*km, country::named(name))).collect();
+        // Where a swing begins depends on the road's length, and that on how
+        // it swings: three rounds, and nothing moves any more.
+        let marks: Vec<f64> = self.swings.iter().map(|s| s.0 * 1000.0).collect();
+        for round in 0..4 {
+            for (i, mark) in marks.iter().enumerate() {
+                self.swings[i].0 = if round == 0 { self.first + mark } else { self.at(*mark) };
+            }
+            self.lengths = self.table();
+        }
+        let of = |way: &Self, km: f64| way.at(km * 1000.0);
+        let bridges: Vec<f64> = self.bridges.iter().map(|s| of(self, s.km)).collect();
+        let tunnels: Vec<f64> = self.tunnels.iter().map(|s| (of(self, s.km) / PIECE).round() * PIECE).collect();
+        let sights: Vec<f64> = self.sights.iter().map(|s| of(self, s.km)).collect();
+        self.junctions = self.crossings.iter().map(|c| of(self, c.0)).collect();
+        self.bridges.iter_mut().zip(bridges).for_each(|(s, t)| s.middle = t);
+        self.tunnels.iter_mut().zip(tunnels).for_each(|(s, t)| s.middle = t);
+        self.sights.iter_mut().zip(sights).for_each(|(s, t)| s.t = t);
+    }
+
+    /// The cities one can start from.
+    pub fn stops(&self) -> &[Stop] {
+        &self.places[1..self.places.len() - 1]
+    }
+
+    /// From where to where: the names of its ends.
+    pub fn ends(&self) -> (&str, &str) {
+        let stops = self.stops();
+        (&stops[0].name, &stops[stops.len() - 1].name)
+    }
+
+    /// The whole way, km.
+    pub fn length(&self) -> f64 {
+        self.stops().last().unwrap().km
+    }
+
+    /// The next cities from `km` on, going `way`.
+    pub fn next(&self, km: f64, way: f32) -> Vec<&Stop> {
+        let ahead = |s: &&Stop| (s.km - km) * way as f64 > 0.4;
+        if way > 0.0 { self.places.iter().filter(ahead).collect() } else { self.places.iter().rev().filter(ahead).collect() }
+    }
+
+    /// The autobahn's number at `km`.
+    pub fn road(&self, km: f64) -> &str {
+        &self.roads[self.roads.partition_point(|r| r.0 <= km).max(1) - 1].1
+    }
+
+    /// The region `km` lies in: which of `country`'s, and from where on it is.
+    pub fn region(&self, km: f64) -> usize {
+        self.lands[self.lands.partition_point(|r| r.0 <= km).max(1) - 1].1
+    }
+
+    pub fn lands(&self) -> &[(f64, usize)] {
+        &self.lands
+    }
+
+    /// How much of a city there is at `km`, besides what the region has.
+    pub fn town(&self, km: f64) -> f32 {
+        self.stops().iter().map(|s| s.size * (1.0 - smoothstep(0.7, 2.3, (s.km - km).abs())) as f32).fold(0.0, f32::max)
+    }
+
+    /// Where on the flat map one is at `km`.
+    pub fn on_map(&self, km: f64) -> Vec2 {
+        if self.line.len() > 1 {
+            let row = (km / LINE).clamp(0.0, (self.line.len() - 1) as f64);
+            let i = (row as usize).min(self.line.len() - 2);
+            return flat(self.line[i]).lerp(flat(self.line[i + 1]), (row - i as f64) as f32);
+        }
+        let i = self.places.partition_point(|s| s.km <= km).clamp(1, self.places.len() - 1);
+        let (a, b) = (&self.places[i - 1], &self.places[i]);
+        flat(a.at).lerp(flat(b.at), ((km - a.km) / (b.km - a.km)).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Longitude and latitude at `km`.
+    pub fn globe(&self, km: f64) -> (f32, f32) {
+        let p = self.on_map(km);
+        (p.x / 0.63, -p.y)
+    }
+
+    /// How the world lies: turns a direction on the map (x east, z south) into
+    /// the world's, where the way as a whole goes along −z.
+    pub fn compass(&self) -> Quat {
+        let along = self.on_map(self.length()) - self.on_map(0.0);
+        Quat::from_rotation_arc(Vec3::new(along.x, 0.0, along.y).normalize(), Vec3::NEG_Z)
+    }
+
+    fn swing(&self, t: f64) -> [f64; 3] {
+        let i = self.swings.partition_point(|s| s.0 <= t).max(1) - 1;
+        // Over the first four kilometres after its mark, or until the next.
+        let room = self.swings.get(i + 1).map_or(4000.0, |next| (next.0 - self.swings[i].0).min(4000.0));
+        let (now, before) = (self.swings[i].1, self.swings[i.max(1) - 1].1);
+        let f = smoothstep(0.0, room, t - self.swings[i].0);
+        [before.0 + (now.0 - before.0) * f, before.1 + (now.1 - before.1) * f, before.2 + (now.2 - before.2) * f]
+    }
+
+    /// How far aside the road is at `t` (the world's −z).
+    pub fn aside(&self, t: f64) -> f64 {
+        self.swing(t)[0] * BENDS.iter().map(|w| wave(*w, t)).sum::<f64>()
+    }
+
+    pub fn slant(&self, t: f64) -> f64 {
+        self.aside(t + 0.5) - self.aside(t - 0.5)
+    }
+
+    pub fn height(&self, t: f64) -> f64 {
+        let [_, near, wide] = self.swing(t);
+        let mut y = self.level(t) + near * (wave(HILLS[0], t) + wave(HILLS[1], t)) + wide * wave(HILLS[2], t);
+        for span in &self.bridges {
+            y += span.rise(t - span.middle);
+        }
+        for tunnel in &self.tunnels {
+            y -= tunnel.dig * tunnel.deep(t - tunnel.middle);
+        }
+        y
+    }
+
+    /// How high the land is there by the map, at our scale: smoothly through
+    /// the heights measured.
+    pub fn level(&self, t: f64) -> f64 {
+        let last = self.ground.len() as i64 - 1;
+        if last < 1 {
+            return 0.0;
+        }
+        let row = (self.along(t) / 1000.0 / GROUND).clamp(0.0, last as f64);
+        let i = (row as i64).min(last - 1);
+        let f = row - i as f64;
+        let h = |k: i64| self.ground[k.clamp(0, last) as usize] as f64;
+        let (a, b, c, d) = (h(i - 1), h(i), h(i + 1), h(i + 2));
+        // Level at either end, where the clamp stops it.
+        let from = if i == 0 { 0.0 } else { (c - a) / 2.0 };
+        let to = if i + 1 == last { 0.0 } else { (d - b) / 2.0 };
+        let (f2, f3) = (f * f, f * f * f);
+        (b * (2.0 * f3 - 3.0 * f2 + 1.0) + from * (f3 - 2.0 * f2 + f) + c * (3.0 * f2 - 2.0 * f3) + to * (f3 - f2)) / SCALE
+    }
+
+    /// The level of the river under a bridge.
+    pub fn river(&self, span: &Span) -> f64 {
+        self.height(span.middle) - span.lift - span.depth - 1.5
+    }
+
+    /// Whether there is water `u` right of the road, or its bank.
+    pub fn wet(&self, t: f64, u: f32) -> bool {
+        self.lake(t, u) > 0.15 || self.bridges.iter().any(|span| (t - span.middle).abs() < span.water + 32.0)
+    }
+
+    /// The limit at `km`, if there is any: the lowest that holds.
+    pub fn limit(&self, km: f64) -> Option<u32> {
+        self.limits.iter().filter(|(from, to, _)| (*from..*to).contains(&km)).map(|l| l.2).min()
+    }
+
+    /// Whether piece `k` runs underground.
+    pub fn underground(&self, k: i64) -> bool {
+        self.tunnels.iter().any(|tunnel| (tunnel.first()..tunnel.first() + tunnel.long).contains(&k))
+    }
+
+    /// Whether piece `k` is in the cutting before a tunnel, or in one.
+    pub fn in_cutting(&self, k: i64) -> bool {
+        (k - 2..=k + 2).any(|k| self.underground(k))
+    }
+
+    /// Whether piece `k` has some of a bridge in it.
+    pub fn on_bridge(&self, k: i64) -> bool {
+        let middle = (k as f64 + 0.5) * PIECE;
+        self.bridges.iter().any(|span| (middle - span.middle).abs() < span.half + PIECE / 2.0)
+    }
+
+    /// The lake on the left: how much of it there is `u` right of the road.
+    pub fn lake(&self, t: f64, u: f32) -> f32 {
+        let Some((from, to)) = self.lake else { return 0.0 };
+        let km = self.along(t) / 1000.0;
+        let shore = smoothstep(from, from + 1.2, km) * (1.0 - smoothstep(to - 1.5, to, km));
+        (shore * smoothstep(55.0, 120.0, -u as f64) * (1.0 - smoothstep(3300.0, 4300.0, -u as f64))) as f32
+    }
+
+    /// The land's own height without its near hills, which the country shares
+    /// with the road.
+    pub fn swell(&self, t: f64) -> f64 {
+        self.level(t) + self.swing(t)[2] * wave(HILLS[2], t)
+    }
+
+    /// Along the road, level.
+    pub fn forward(&self, t: f64) -> DVec3 {
+        DVec3::new(self.slant(t), 0.0, -1.0).normalize()
+    }
+
+    fn table(&self) -> Vec<f64> {
         let (from, to, step) = TABLE;
-        let long = |t: f64| (1.0 + slant(t).powi(2)).sqrt();
+        let long = |t: f64| (1.0 + self.slant(self.first + t).powi(2)).sqrt();
         let mut lengths = vec![0.0f64];
+        let mut before = long(from);
         for i in 0..((to - from) / step) as usize {
             let t = from + i as f64 * step;
             // Simpson's rule: the road is smooth, this is good to a millimetre.
-            lengths.push(lengths[i] + step / 6.0 * (long(t) + 4.0 * long(t + step / 2.0) + long(t + step)));
+            let after = long(t + step);
+            lengths.push(lengths[i] + step / 6.0 * (before + 4.0 * long(t + step / 2.0) + after));
+            before = after;
         }
         let zero = lengths[(-from / step) as usize];
         lengths.iter_mut().for_each(|s| *s -= zero);
         lengths
-    })
-}
-
-/// How long the road is up to `t`, m. Straight on beyond the table.
-pub fn along(t: f64) -> f64 {
-    let lengths = table();
-    let row = ((t - TABLE.0) / TABLE.2).clamp(0.0, (lengths.len() - 1) as f64);
-    let i = (row as usize).min(lengths.len() - 2);
-    lengths[i] + (lengths[i + 1] - lengths[i]) * (row - i as f64) + (t - TABLE.0 - row * TABLE.2)
-}
-
-/// The `t` that is `s` metres along the road.
-pub fn at(s: f64) -> f64 {
-    let lengths = table();
-    let last = lengths.len() - 1;
-    if s <= lengths[0] {
-        return TABLE.0 + s - lengths[0];
     }
-    if s >= lengths[last] {
-        return TABLE.0 + last as f64 * TABLE.2 + s - lengths[last];
+
+    /// How long the road is up to `t`, m. Straight on beyond the table.
+    pub fn along(&self, t: f64) -> f64 {
+        let lengths = &self.lengths;
+        let t = t - self.first;
+        let row = ((t - TABLE.0) / TABLE.2).clamp(0.0, (lengths.len() - 1) as f64);
+        let i = (row as usize).min(lengths.len() - 2);
+        lengths[i] + (lengths[i + 1] - lengths[i]) * (row - i as f64) + (t - TABLE.0 - row * TABLE.2)
     }
-    let i = lengths.partition_point(|l| *l <= s) - 1;
-    TABLE.0 + TABLE.2 * (i as f64 + (s - lengths[i]) / (lengths[i + 1] - lengths[i]))
+
+    /// The `t` that is `s` metres along the road.
+    pub fn at(&self, s: f64) -> f64 {
+        let lengths = &self.lengths;
+        let last = lengths.len() - 1;
+        self.first
+            + if s <= lengths[0] {
+                TABLE.0 + s - lengths[0]
+            } else if s >= lengths[last] {
+                TABLE.0 + last as f64 * TABLE.2 + s - lengths[last]
+            } else {
+                let i = lengths.partition_point(|l| *l <= s) - 1;
+                TABLE.0 + TABLE.2 * (i as f64 + (s - lengths[i]) / (lengths[i + 1] - lengths[i]))
+            }
+    }
+
+    /// The country, all its roads, and this one with its cities. `to` says
+    /// where in the picture a point of the map is, 0 to 1 each way.
+    pub fn map_image(&self, to: impl Fn(Vec2) -> Vec2) -> Image {
+        const SIZE: usize = 340;
+        let place = |p: Vec2| to(p) * SIZE as f32;
+        // How far every pixel is from the nearest of some lines, near them.
+        let near = |lines: Vec<Vec<Vec2>>| {
+            const REACH: f32 = 4.0;
+            let mut far = vec![f32::MAX; SIZE * SIZE];
+            for line in lines {
+                for w in line.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let (low, high) = (a.min(b) - REACH, (a.max(b) + REACH).min(Vec2::splat(SIZE as f32 - 1.0)));
+                    for y in low.y.max(0.0) as usize..=high.y.max(0.0) as usize {
+                        for x in low.x.max(0.0) as usize..=high.x.max(0.0) as usize {
+                            let p = Vec2::new(x as f32, y as f32) + 0.5;
+                            let f = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0);
+                            let d = &mut far[y * SIZE + x];
+                            *d = d.min(p.distance(a.lerp(b, f)));
+                        }
+                    }
+                }
+            }
+            far
+        };
+        let course = |way: &Way| (0..=(way.length() / LINE) as usize + 1).map(|k| place(way.on_map((k as f64 * LINE).min(way.length())))).collect::<Vec<_>>();
+        let mut rings: Vec<Vec<Vec2>> = borders().into_iter().map(|r| r.into_iter().map(place).collect()).collect();
+        for ring in &mut rings {
+            ring.push(ring[0]);
+        }
+        let (net, own) = (near(ways().iter().map(course).collect()), near(vec![course(self)]));
+        let edge = near(rings.clone());
+        let towns: Vec<(Vec2, f32)> = self.stops().iter().map(|s| (place(flat(s.at)), 2.0 + 2.0 * s.size)).collect();
+        letters::picture(SIZE as u32, |uv| {
+            let p = uv * SIZE as f32;
+            let i = (p.y as usize).min(SIZE - 1) * SIZE + (p.x as usize).min(SIZE - 1);
+            let inside = rings.iter().any(|ring| ring.windows(2).filter(|w| (w[0].y > p.y) != (w[1].y > p.y) && p.x < w[0].x + (w[1].x - w[0].x) * (p.y - w[0].y) / (w[1].y - w[0].y)).count() % 2 == 1);
+            if towns.iter().any(|(at, size)| p.distance(*at) < *size) {
+                [1.0, 1.0, 1.0, 1.0]
+            } else if own[i] < 1.7 {
+                [0.55, 0.78, 1.0, 1.0]
+            } else if edge[i] < 1.3 {
+                [0.85, 0.85, 0.85, 0.9]
+            } else if net[i] < 0.8 {
+                [0.42, 0.52, 0.66, 0.8]
+            } else if inside {
+                [0.45, 0.55, 0.42, 0.45]
+            } else {
+                [0.0; 4]
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -398,14 +496,50 @@ mod tests {
     /// Walks the road in small steps and compares with the measure.
     #[test]
     fn the_measure_is_the_length_of_the_road() {
-        let place = |t: f64| DVec3::new(aside(t), 0.0, -t);
-        for from in [0.0, 47_000.0, 150_000.0] {
-            let walked: f64 = (0..20_000).map(|i| place(from + i as f64).distance(place(from + i as f64 + 1.0))).sum();
-            let measured = along(from + 20_000.0) - along(from);
-            assert!((walked - measured).abs() < 0.5, "{walked} m walked, {measured} m measured");
+        for way in [&ways()[0], ways().last().unwrap()] {
+            let place = |t: f64| DVec3::new(way.aside(way.first + t), 0.0, -t);
+            for from in [0.0, 47_000.0, 150_000.0] {
+                let walked: f64 = (0..20_000).map(|i| place(from + i as f64).distance(place(from + i as f64 + 1.0))).sum();
+                let measured = way.along(way.first + from + 20_000.0) - way.along(way.first + from);
+                assert!((walked - measured).abs() < 0.5, "{walked} m walked, {measured} m measured");
+            }
+            for s in [-70_000.0, 0.0, 1.0, 123_456.0, 400_000.0] {
+                assert!((way.along(way.at(s)) - s).abs() < 0.001, "{s}");
+            }
         }
-        for s in [-70_000.0, 0.0, 1.0, 123_456.0, 400_000.0] {
-            assert!((along(at(s)) - s).abs() < 0.001, "{s}");
+    }
+
+    /// What the files say about every way makes sense.
+    #[test]
+    fn the_ways_are_in_order() {
+        assert!(ways().len() > 12);
+        let mut cities = std::collections::HashSet::new();
+        for way in ways() {
+            let (name, end) = (&way.name, way.length());
+            assert!((30.0..APART / 1000.0 - 20.0).contains(&end), "{name} is {end} km long");
+            assert!(way.places.windows(2).all(|w| w[1].km - w[0].km > 0.9) && way.stops()[0].km == 0.0, "{name}: cities");
+            assert!(way.regions.windows(2).all(|w| w[1].0 - w[0].0 > 2.0 * country::BLEND) && way.regions[0].0 == 0.0, "{name}: regions");
+            assert!(way.limits.iter().all(|l| l.0 < l.1 && l.1 <= end && (60..=130).contains(&l.2)), "{name}: limits");
+            for (km, _) in &way.cameras {
+                assert!(way.limit(*km).is_some(), "{name}: a camera at km {km}, but no limit");
+            }
+            // Bridges and tunnels leave each other room.
+            for span in &way.bridges {
+                for tunnel in &way.tunnels {
+                    let gap = (span.middle - tunnel.middle).abs() - span.half - tunnel.long as f64 * PIECE / 2.0;
+                    assert!(gap > 500.0, "{name}: {} and {} are {gap} m apart", span.name, tunnel.name);
+                }
+            }
+            for sight in &way.sights {
+                assert!(!way.on_bridge((sight.t / PIECE).floor() as i64) && !way.in_cutting((sight.t / PIECE).floor() as i64), "{name}: a sight at km {} in the way", sight.km);
+            }
+            for text in way.places.iter().map(|p| &p.name).chain(way.crossings.iter().map(|c| &c.1)).chain(way.regions.iter().map(|r| &r.1)).chain([&way.abroad.0, &way.abroad.1]) {
+                assert!(text.chars().all(|c| c == ' ' || letters::known(c)), "{name}: no letters for {text}");
+            }
+            cities.extend(way.stops().iter().map(|s| s.name.as_str()));
+        }
+        for city in ["BERLIN", "HAMBURG", "MÜNCHEN", "KÖLN", "FRANKFURT", "STUTTGART", "DÜSSELDORF", "LEIPZIG", "DORTMUND", "ESSEN", "BREMEN", "DRESDEN", "HANNOVER", "NÜRNBERG", "DUISBURG"] {
+            assert!(cities.contains(city), "no way leads past {city}");
         }
     }
 }

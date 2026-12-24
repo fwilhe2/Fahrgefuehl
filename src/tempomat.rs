@@ -9,7 +9,7 @@ use crate::{
     car::{CarInput, CarState, drive, reset_cars},
     controls::{Bot, Controls, Player},
     game::{Banner, Game, Mode},
-    route,
+    route::Way,
 };
 
 #[derive(Resource, Clone, Debug)]
@@ -51,10 +51,10 @@ const EASE: f64 = 1.2;
 /// As fast as one may be `s` metres along the road going `way`, m/s: what is
 /// set, or the limit where that is lower. It falls ahead of a limit, so as
 /// to be slow enough at the sign.
-fn ceiling(s: f64, way: f64, kmh: u32) -> f32 {
+fn ceiling(road: &Way, s: f64, way: f64, kmh: u32) -> f32 {
     let mps = |kmh: u32| kmh as f64 / 3.6;
-    let mut most = mps(route::limit(s / 1000.0).map_or(kmh, |limit| limit.min(kmh)));
-    for (from, to, limit) in route::LIMITS {
+    let mut most = mps(road.limit(s / 1000.0).map_or(kmh, |limit| limit.min(kmh)));
+    for &(from, to, limit) in &road.limits {
         let sign = if way > 0.0 { from } else { to } * 1000.0;
         let left = (sign - s) * way;
         if left > 0.0 {
@@ -125,7 +125,7 @@ fn keep(
     }
     for (state, at, rot, mut input) in &mut cars {
         let (s, way) = road.course(at.0, rot.0 * Vec3::NEG_Z);
-        let error = ceiling(s, way, tempomat.kmh) - state.speed;
+        let error = ceiling(road.way, s, way, tempomat.kmh) - state.speed;
         if error.abs() < 3.0 {
             *holding = (*holding + 0.12 * error * time.delta_secs()).clamp(0.0, 1.0);
         }
@@ -142,15 +142,17 @@ fn keep(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route;
 
     #[test]
     fn the_lower_one_holds() {
-        let kmh = |km: f64, way: f64, set: u32| (ceiling(km * 1000.0, way, set) * 3.6).round() as u32;
+        let road = &route::ways()[0];
+        let kmh = |km: f64, way: f64, set: u32| (ceiling(road, km * 1000.0, way, set) * 3.6).round() as u32;
         assert_eq!(kmh(20.0, 1.0, 130), 130, "free road");
         assert_eq!(kmh(29.0, 1.0, 130), 120, "a limit of 120");
         assert_eq!(kmh(29.0, 1.0, 100), 100, "set lower than the limit");
         assert_eq!(kmh(33.0, 1.0, 250), 80, "the lowest of two");
-        for limit in route::LIMITS {
+        for limit in &road.limits {
             // At the sign one is slow enough, from either side.
             assert!(kmh(limit.0 - 0.001, 1.0, 250) <= limit.2 && kmh(limit.1 + 0.001, -1.0, 250) <= limit.2);
         }

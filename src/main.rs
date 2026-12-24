@@ -43,6 +43,7 @@ mod tracks;
 mod trees;
 mod tuning;
 mod view;
+mod weather;
 
 use std::path::Path;
 
@@ -189,7 +190,7 @@ fn main() {
         ControlsPlugin,
         view::ViewPlugin,
         bodywork::BodyworkPlugin,
-        sky::SkyPlugin,
+        (weather::WeatherPlugin, sky::SkyPlugin),
         scenery::SceneryPlugin,
         track::TrackVisuals,
         hud::HudPlugin,

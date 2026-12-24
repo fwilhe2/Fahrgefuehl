@@ -8,8 +8,8 @@ use crate::{
     autobahn::Road,
     car::{CarSpec, CarState},
     shapes::Shape,
-    sky::Mood,
     textures,
+    weather::Weather,
 };
 use avian3d::prelude::LinearVelocity;
 
@@ -111,7 +111,7 @@ fn puff_texture() -> Image {
     })
 }
 
-fn spot_texture() -> Image {
+pub fn spot_texture() -> Image {
     textures::tiling(64, true, |x, y| {
         let p = Vec2::new(x as f32, y as f32) / 32.0 - 1.0 + 1.0 / 64.0;
         let d = (1.0 - p.length()).clamp(0.0, 1.0);
@@ -169,7 +169,7 @@ fn emit(
     mut particles: ResMut<Particles>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut cars: Query<(&CarSpec, &CarState, &GlobalTransform, &LinearVelocity, &mut Emits)>,
-    mood: Res<Mood>,
+    weather: Res<Weather>,
     road: Option<Res<Road>>,
 ) {
     let dt = time.delta_secs();
@@ -184,7 +184,7 @@ fn emit(
         }
         let v = velocity.0;
         // No spray where the rain doesn't get.
-        let wet = *mood == Mood::Rain && !road.as_ref().and_then(|r| r.roof(at)).is_some_and(|r| r.covers(at));
+        let wet = weather.wet > 0.25 && !road.as_ref().and_then(|r| r.roof(at)).is_some_and(|r| r.covers(at));
         for i in 0..4 {
             let wheel = &state.wheels[i];
             let slide = wheel.sliding(spec);
@@ -195,7 +195,7 @@ fn emit(
                 ((state.speed.abs() - 4.0) / 20.0).clamp(0.0, 0.7) + 0.6 * slide
             } else if wet {
                 // Spray, from the rear wheels most.
-                ((state.speed.abs() - 9.0) / 40.0).clamp(0.0, 1.0) * if i < 2 { 0.5 } else { 1.1 }
+                ((state.speed.abs() - 9.0) / 40.0).clamp(0.0, 1.0) * weather.wet * if i < 2 { 0.5 } else { 1.1 }
             } else if slide > 0.25 && state.speed.abs() > 3.0 {
                 slide
             } else {
@@ -293,7 +293,7 @@ fn emit(
 /// Moves them on and draws them.
 fn fly(
     time: Res<Time>,
-    mood: Res<Mood>,
+    weather: Res<Weather>,
     mut particles: ResMut<Particles>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -313,7 +313,9 @@ fn fly(
         }
         p.age < p.life
     });
-    let rain = *mood == Mood::Rain;
+    let rain = weather.rain > 0.02;
+    // They are drawn as they are, whatever the light: it has to be said.
+    let light = weather.glare();
     if particles.all.is_empty() && *blank && !rain {
         return;
     }
@@ -339,7 +341,7 @@ fn fly(
         let alpha = p.alpha * (t * 12.0).min(1.0) * (1.0 - t) * near;
         let shape = if p.glows { &mut glow } else { &mut smoke };
         let from = shape.positions.len();
-        shape.quad([p.at - x - y, p.at + x - y, p.at + x + y, p.at - x + y], p.color);
+        shape.quad([p.at - x - y, p.at + x - y, p.at + x + y, p.at - x + y], if p.glows { p.color } else { p.color * light });
         for c in &mut shape.colors[from..] {
             c[3] = alpha;
         }
@@ -354,7 +356,7 @@ fn fly(
         let t = time.elapsed_secs();
         // In a tunnel one sees it only outside, before the mouth.
         let roof = road.and_then(|r| r.roof(eye));
-        for k in 0..420 {
+        for k in 0..(420.0 * weather.rain) as i32 {
             let r = |n: u32| textures::hash(k, n as i32, 911);
             let home = Vec3::new(r(0), r(1), r(2)) * BOX + fall * t;
             let at = eye + (home - eye).rem_euclid(BOX) - BOX / 2.0;
@@ -365,7 +367,7 @@ fn fly(
             let along = (fall - moved) * 0.016;
             let across = along.cross(away.normalize_or(Vec3::Z)).normalize_or(right) * 0.008;
             let from = smoke.positions.len();
-            smoke.quad([at - across - along, at + across - along, at + across + along, at - across + along], Vec3::new(0.78, 0.82, 0.88));
+            smoke.quad([at - across - along, at + across - along, at + across + along, at - across + along], Vec3::new(0.78, 0.82, 0.88) * light);
             for c in &mut smoke.colors[from..] {
                 c[3] = 0.55 * ((away.length() - 2.0) / 3.0).clamp(0.0, 1.0);
             }

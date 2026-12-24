@@ -67,7 +67,9 @@ pub fn house_of(shape: &mut Shape, at: Transform, size: Vec3, wall: Vec3, roof: 
         for k in 0..n {
             let x = (k as f32 + 0.5) / n as f32 * w - w / 2.0;
             for side in [-1.0f32, 1.0] {
-                shape.cuboid(at * Transform::from_xyz(x, y, side * d / 2.0), Vec3::new(1.0, 1.25, 0.08), glass);
+                let window = at * Transform::from_xyz(x, y, side * d / 2.0);
+                shape.cuboid(window, Vec3::new(1.0, 1.25, 0.08), glass);
+                shape.pane(window, Vec3::new(1.0, 1.25, 0.08));
             }
         }
     }

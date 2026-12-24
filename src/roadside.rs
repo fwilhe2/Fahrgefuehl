@@ -11,7 +11,7 @@ use crate::{
     level::Build,
     letters,
     race::{COUNTDOWN, Phase, Race},
-    sky::Mood,
+    weather::Weather,
     shapes::{Shape, srgb},
     textures::{self, fbm, hash, noise},
     tracks::{Bed, TRACKS},
@@ -50,22 +50,22 @@ fn start_lights(race: Res<Race>, lamps: Query<(&StartLamp, &MeshMaterial3d<Stand
 #[derive(Component, Clone)]
 pub struct Shines(pub f32, pub f32);
 
-fn wet(mood: Res<Mood>, roads: Query<(&Shines, &MeshMaterial3d<StandardMaterial>)>, mut materials: ResMut<Assets<StandardMaterial>>, mut done: Local<Option<Mood>>) {
-    if *done == Some(*mood) || roads.is_empty() {
-        return;
+fn wet(weather: Res<Weather>, roads: Query<(&Shines, &MeshMaterial3d<StandardMaterial>)>, mut materials: ResMut<Assets<StandardMaterial>>, mut done: Local<(f32, Vec<AssetId<StandardMaterial>>)>) {
+    // In steps too small to see; and what is new gets as wet as the rest.
+    let wet = (weather.wet * 64.0).round() / 64.0;
+    if done.0 != wet {
+        *done = (wet, Vec::new());
     }
-    *done = Some(*mood);
-    let rain = *mood == Mood::Rain;
-    let mut seen = Vec::new();
     for (Shines(dry, soaked), material) in &roads {
-        if seen.contains(&material.0.id()) {
+        if done.1.contains(&material.0.id()) {
             continue;
         }
-        seen.push(material.0.id());
         if let Some(mut m) = materials.get_mut(&material.0) {
-            m.perceptual_roughness = if rain { *soaked } else { *dry };
-            m.base_color = if rain { Color::linear_rgb(0.42, 0.43, 0.46) } else { Color::WHITE };
-            m.reflectance = if rain { 0.62 } else { 0.35 };
+            done.1.push(material.0.id());
+            let part = |from: f32, to: f32| from + (to - from) * wet;
+            m.perceptual_roughness = part(*dry, *soaked);
+            m.base_color = Color::linear_rgb(part(1.0, 0.42), part(1.0, 0.43), part(1.0, 0.46));
+            m.reflectance = part(0.35, 0.62);
         }
     }
 }

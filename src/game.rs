@@ -15,7 +15,7 @@ use crate::{
     loading,
     race::{self, Phase, Race, Racer, Skill},
     score::{self, Drifts},
-    route,
+    route::{self, Way},
     settings::{Graphics, Quality},
     sky::Mood,
     sound::Muted,
@@ -55,11 +55,18 @@ pub struct Game {
     pub paint: usize,
     /// The circuit chosen, of [`TRACKS`].
     pub track: usize,
-    /// Where a drive down the autobahn starts: one of the cities, or, after
-    /// the last, where one stopped.
+    /// The autobahn chosen, of [`route::ways`].
+    pub road: usize,
+    /// Where a drive down it starts: one of the cities, or, after the last,
+    /// where one stopped.
     pub from: usize,
-    /// Where one stopped, km from Flensburg.
+    /// When it starts, h.
+    pub hour: f32,
+    /// Where one stopped, km from the beginning of the way with that key, and
+    /// what time it was.
     pub left_at: f64,
+    pub left_on: String,
+    pub left_hour: f32,
     /// How the car handles.
     pub style: Style,
     /// Over the results, where they are not a race's.
@@ -69,9 +76,18 @@ pub struct Game {
 }
 
 impl Game {
-    /// Where on the autobahn to start, km from Flensburg.
+    fn way(&self) -> &'static Way {
+        &route::ways()[self.road]
+    }
+
+    /// Where on the autobahn to start, km from its beginning.
     pub fn autobahn_from(&self) -> f64 {
-        route::stops().get(self.from).map_or(self.left_at, |s| s.km)
+        self.way().stops().get(self.from).map_or(self.left_at, |s| s.km)
+    }
+
+    /// Whether one stopped on the way chosen, and can go on.
+    fn can_go_on(&self) -> bool {
+        self.left_at > 0.0 && self.left_on == self.way().key
     }
 }
 
@@ -123,7 +139,7 @@ impl Plugin for GamePlugin {
             _ if scripted => Mode::Free,
             _ => Mode::Menu,
         };
-        app.insert_resource(Game { mode: Mode::Free, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: Style::default(), headline: String::new(), results: false })
+        app.insert_resource(Game { hour: 10.0, ..default() })
             .insert_resource(Wanted(Some(first)))
             .init_resource::<Banner>()
             .init_resource::<Menu>()
@@ -197,7 +213,9 @@ fn enter(world: &mut World, mut frames: Local<u32>, mut been: Local<bool>) {
     let mut game = world.resource_mut::<Game>();
     if game.mode == Mode::Autobahn && mode == Mode::Menu && game.left_at > 0.0 {
         // Next time from here.
-        game.from = route::stops().len();
+        game.road = route::named(&game.left_on);
+        game.from = game.way().stops().len();
+        game.hour = game.left_hour;
     }
     game.mode = mode;
     game.paused = false;
@@ -218,6 +236,8 @@ enum Item {
     Playground,
     Stadium,
     Autobahn,
+    From,
+    Departs,
     Rivals,
     Laps,
     Handling,
@@ -233,7 +253,7 @@ enum Item {
     ToMenu,
 }
 
-const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
+const MAIN: &[Item] = &[Item::Race, Item::TimeTrial, Item::Free, Item::Track, Item::Rivals, Item::Laps, Item::Stadium, Item::Playground, Item::Autobahn, Item::From, Item::Departs, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Quit];
 const PAUSE: &[Item] = &[Item::Resume, Item::Restart, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
 const PAUSE_AUTOBAHN: &[Item] = &[Item::Resume, Item::Restart, Item::Tempomat, Item::Handling, Item::Graphics, Item::Sound, Item::ToMenu];
 const RESULTS: &[Item] = &[Item::Restart, Item::ToMenu];
@@ -260,10 +280,15 @@ impl Item {
             Item::Track => format!("Track     < {} >", TRACKS[game.track].name),
             Item::Playground => "Playground".into(),
             Item::Stadium => "Stadium: car football".into(),
-            Item::Autobahn => match route::stops().get(game.from) {
-                Some(city) => format!("Autobahn  < {} >", city.name),
-                None => format!("Autobahn  < on from km {:.0} >", game.left_at),
+            Item::Autobahn => {
+                let (from, to) = game.way().ends();
+                format!("Autobahn  < {}  {from} – {to} >", game.way().name)
+            }
+            Item::From => match game.way().stops().get(game.from) {
+                Some(city) => format!("  from    < {} >", city.name),
+                None => format!("  from    < on from km {:.0} >", game.left_at),
             },
+            Item::Departs => format!("  at      < {:02}:{:02} >", game.hour as u32, (game.hour.fract() * 60.0) as u32),
             Item::Rivals => format!("Rivals    < {:?} >", race.skill),
             Item::Laps => format!("Laps      < {} >", race.laps),
             Item::Handling => format!("Handling  < {} >", game.style.name()),
@@ -360,10 +385,16 @@ fn choose(
         }
         Item::Track if step != 0 => game.track = (game.track as i32 + step).rem_euclid(TRACKS.len() as i32) as usize,
         Item::Autobahn if left || right => {
+            game.road = (game.road as i32 + step).rem_euclid(route::ways().len() as i32) as usize;
+            game.from = if game.can_go_on() { game.way().stops().len() } else { 0 };
+        }
+        Item::From if step != 0 => {
             // The last choice only after a drive.
-            let n = route::stops().len() as i32 + (game.left_at > 0.0) as i32;
+            let n = game.way().stops().len() as i32 + game.can_go_on() as i32;
             game.from = (game.from as i32 + step).rem_euclid(n) as usize;
         }
+        // On the hour, wherever one stopped in between.
+        Item::Departs if step != 0 => game.hour = (if step > 0 { game.hour.floor() + 1.0 } else { game.hour.ceil() - 1.0 }).rem_euclid(24.0),
         Item::Laps if step != 0 => race.laps = (race.laps as i32 - 1 + step).rem_euclid(9) as u32 + 1,
         Item::Handling if step != 0 => game.style = game.style.step(step),
         // Enter turns it on and off.
@@ -465,7 +496,7 @@ fn show(
                 root.spawn((Node { width: px(560), height: px(5), margin: UiRect::bottom(px(18)), ..default() }, BackgroundColor(UI_RED)));
             }
             root.spawn((
-                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(12)), row_gap: px(2), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
+                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(10)), min_width: px(380), border_radius: BorderRadius::all(px(8)), ..default() },
                 BackgroundColor(UI_PANEL),
             ))
             .with_children(|panel| {
@@ -505,7 +536,13 @@ fn show(
             });
             if main {
                 let best = score::record(game.track, game.style).map_or("no lap on record on this track yet".into(), |t| format!("best lap on this track {}", clock(t)));
-                let best = if list[menu.at.min(list.len() - 1)] == Item::Handling { game.style.words().into() } else { best };
+                let best = match list[menu.at.min(list.len() - 1)] {
+                    Item::Handling => game.style.words().into(),
+                    Item::Autobahn | Item::From => format!("{:.0} km, past {} cities", game.way().length() * route::SCALE, game.way().stops().len()),
+                    Item::Departs => "a day lasts 48 minutes, and the weather comes as it comes".into(),
+                    Item::Light => "on the circuits, the playground and in the stadium".into(),
+                    _ => best,
+                };
                 root.spawn((text(15.0, Color::srgba(1.0, 1.0, 1.0, 0.85), best), Node { margin: UiRect::top(px(14)), ..default() }));
             }
             let help = "W A S D or arrows: drive     Space: handbrake     Shift: boost     C: camera     Q: look back     R: back on the road     Esc: pause\n\
@@ -592,7 +629,7 @@ mod tests {
             .init_resource::<Tempomat>()
             .init_resource::<Mood>()
             .insert_resource(Wanted(None))
-            .insert_resource(Game { mode, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: Style::default(), headline: String::new(), results: false })
+            .insert_resource(Game { mode, hour: 10.0, ..default() })
             .add_systems(Update, choose);
         app.world_mut().spawn(Window::default());
         app
@@ -621,7 +658,7 @@ mod tests {
     #[test]
     fn choices_change_and_come_round() {
         let mut app = app(Mode::Menu);
-        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound] {
+        for item in [Item::Track, Item::Rivals, Item::Laps, Item::Handling, Item::Paint, Item::Light, Item::Graphics, Item::Screen, Item::Sound, Item::Autobahn, Item::From, Item::Departs] {
             let at = MAIN.iter().position(|i| *i == item).unwrap();
             app.world_mut().resource_mut::<Menu>().at = at;
             let label = |app: &App| {

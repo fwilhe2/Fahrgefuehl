@@ -49,8 +49,16 @@ fn glyph(c: char) -> [u8; 7] {
         '9' => [14, 17, 17, 15, 1, 2, 12],
         '.' => [0, 0, 0, 0, 0, 12, 12],
         '-' => [0, 0, 0, 14, 0, 0, 0],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
         _ => [0; 7],
     }
+}
+
+/// Whether there is a letter for it.
+#[cfg(test)]
+pub fn known(c: char) -> bool {
+    glyph(c) != [0; 7]
 }
 
 /// How wide `text` is when `height` tall.

@@ -41,14 +41,22 @@ The menu offers:
   walls curve up from the pitch and can be driven on.
 - **Playground**: a kicker over a row of buses, a ski-jump, a loop, a
   half-pipe, bowling, dominoes, bricks, barrels, wrecking balls.
-- **Autobahn**: from Flensburg to Konstanz through a Germany at a fifth of
-  its size: 203 km, about an hour. Marsh and brick in the north, heath,
-  the hills in the middle, vineyards, the Black Forest, and in the end the
-  lake and the Alps; valley bridges, tunnels, castles on the way. The signs
-  count the kilometres you really drive, and the map shows where you are.
-  No limit most of the way, but there is one in the cities, and cameras.
-  Left and right in the menu choose the city to start from, or go on from
-  where you stopped; from Konstanz it goes north. For driving at ease
+- **Autobahn**: seventeen ways across Germany at a fifth of its size, some
+  1900 km altogether, most of them from one border to the other: the A1
+  from the Baltic to Saarbrücken, the A2 from the Dutch to the Polish
+  border, the A3, A4, A5, A6, A7, A8, A9, A20, A24, A27, A31, A45, A61 and
+  A96, and the first of them all, from Flensburg to Konstanz. Berlin,
+  Hamburg, München, Köln, Frankfurt, Stuttgart, Leipzig, Dresden and the
+  others lie on them where they do on the map, with hills, valley bridges,
+  tunnels, junctions and limits of the real roads. The signs count the
+  kilometres you really drive, and the map shows where you are. In the menu
+  left and right choose the way, below it the city to start from (or where
+  you stopped) and the time of day; from a way's last city it goes back.
+  **The day goes by**, 24 hours in 48 minutes, with dawn, dusk, stars and a
+  moon, and lights in the houses and on the cars; and **the weather
+  changes**: fronts move across the country, clouds gather, it rains, the
+  road gets wet, holds less, and dries again; some mornings there is fog.
+  For driving at ease
   there is a **tempomat**: it keeps the speed you set, or the limit where
   that is lower, and slows down before the sign. The brake makes it wait,
   the throttle makes it go on. It does not brake for the cars ahead.
@@ -187,7 +195,10 @@ car along the wall instead of spinning it; leaning on one slides along it.
 
 Everything seen is made in code at startup; there are no model, texture or
 sound files. The sky (`src/sky.rs`) is worked out into a cube map, and
-blurred copies of it are the ambient light and the reflections. The land,
+blurred copies of it are the ambient light and the reflections. On the
+autobahn hour and weather change all the time (`src/weather.rs`): there the
+sky is a dome with its own shader (`src/sky.wesl`), and the blurred copies are
+worked out anew every few seconds in the background. The land,
 the road, the walls and all that stands by them are meshes built from the
 circuit's centreline (`src/scenery.rs`, `src/roadside.rs`); the car is one
 smooth surface over a few curves (`src/bodywork.rs`). What is on it (seams,
@@ -213,10 +224,22 @@ The autobahn (`src/autobahn.rs`) is as long as one likes: its course is a
 formula, pieces of 256 m are worked out in the background ahead of the car
 and dropped behind it, and the world is moved back to the origin every few
 kilometres, with the whole journey counted in 64 bits. `src/route.rs` has
-the course and what is at which kilometre (cities, bridges, tunnels, speed
-limits, cameras), `src/country.rs` what the land looks like in each of the
-thirteen regions, `src/sights.rs` what stands out in it. One kilometre in
-the game stands for five.
+the course, `src/country.rs` what the land looks like in each region,
+`src/sights.rs` what stands out in it.
+
+What is at which kilometre is data: `data/flensburg-konstanz.ron` is made by
+hand; `data/autobahnen.ron` comes from real maps: `python3
+tools/autobahnen.py CACHE` fetches them into the folder CACHE and works out
+every way's cities, course, heights, limits, bridges, tunnels, cameras and
+junctions. To add a way, add a line to the list in it. One kilometre in the
+game stands for five; the bends are the game's own, the real ones would be
+far too tight at that scale.
+
+The roads, places, limits and junctions are © OpenStreetMap contributors,
+under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/),
+and so are the two generated files. The heights are from EU-DEM (Copernicus
+data and information funded by the European Union), read through
+opentopodata.org; the border is from Natural Earth (public domain).
 
 ## Checks without a window
 
@@ -227,7 +250,9 @@ RACING_SCREENSHOT=out.png RACING_SHOT_AFTER=5 RACING_DRIVE="throttle=0.8,steer=0
 Several times (`RACING_SHOT_AFTER=5,8,12`) give several pictures.
 `RACING_TOUR=dir` parks the car at the same nine places every time, takes
 a picture of each and prints what it costs the GPU. `RACING_KM=94`
-starts that far down the autobahn, `RACING_HANDLING=loose` with another
+starts that far down the autobahn, `RACING_WAY=a2` on another one (`a7-a81` is
+the first), `RACING_HOUR=21.5` at that time, `RACING_WEATHER=rain` (`clear`,
+`cloudy`, `overcast`, `storm`, `fog`) in weather that stays; `RACING_HANDLING=loose` with another
 handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
 circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset` and

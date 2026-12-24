@@ -725,7 +725,7 @@ mod following {
             .insert_resource(CarSound(shared.clone()))
             .init_resource::<SoundSettings>()
             .init_resource::<Race>()
-            .insert_resource(Game { mode: Mode::Race, paused: false, paint: 0, track: 0, from: 0, left_at: 0.0, style: default(), headline: String::new(), results: false })
+            .insert_resource(Game { mode: Mode::Race, ..default() })
             .add_systems(Update, follow);
         let me = app.world_mut().spawn((CarSpec::default(), revving(3000.0), GlobalTransform::default(), Player)).id();
         (app, shared, me)

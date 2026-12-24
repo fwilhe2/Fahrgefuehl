@@ -1,7 +1,8 @@
-//! The autobahn from Flensburg to Konstanz: three lanes and a hard shoulder
-//! each way, no speed limit, and other people on it.
+//! The autobahn: three lanes and a hard shoulder each way, often no speed
+//! limit, and other people on it.
 //!
-//! Where the road goes is a formula (see `route`), so any piece of it can be built from nothing but its number, and is the same each time.
+//! Where the road goes is a formula (see `route`), so any piece of it can be
+//! built from nothing but its way and its number, and is the same each time.
 //! Pieces are built on other threads ahead of the car and dropped behind
 //! it. So that they can go on for ever, the world has a floating origin, as
 //! in tranquility: `f32` is only good to a millimetre for some kilometres,
@@ -35,11 +36,12 @@ use crate::{
     level::{self, Build, Level, Part},
     particles::{self, Stays},
     roadside::{self, Shines},
-    route::{self, PIECE, aside, forward, height, slant, swell},
+    route::{self, PIECE, Way},
     scenery,
     shapes::{Shape, srgb},
-    sights::{self, SIGHTS},
-    sky::Mood,
+    sights,
+    sky::{self, Shelter},
+    weather::Weather,
     tempomat::Tempomat,
     textures::{fbm, hash, noise},
     trees::{self, Growth},
@@ -62,69 +64,72 @@ const SHOULDER: f32 = 14.4;
 const EDGE: f32 = 16.0;
 const RAIL: f32 = 16.7;
 
+/// The lights on high things, for aeroplanes.
+const RED: Vec3 = Vec3::new(3.0, 0.10, 0.05);
+
 /// A point of the road in the world: `u` right of its middle.
-fn on_road(t: f64, u: f32) -> DVec3 {
-    let f = forward(t);
-    DVec3::new(aside(t), height(t), -t) + f.cross(DVec3::Y) * u as f64
+fn on_road(w: &Way, t: f64, u: f32) -> DVec3 {
+    let f = w.forward(t);
+    DVec3::new(w.aside(t), w.height(t), -t) + f.cross(DVec3::Y) * u as f64
 }
 
 /// How far along and how far right of the middle a place in the world is.
-fn locate(world: DVec3) -> (f64, f32) {
+fn locate(w: &Way, world: DVec3) -> (f64, f32) {
     let mut t = -world.z;
     // The road slants: a few steps to the point straight across.
     for _ in 0..4 {
-        t += (world - on_road(t, 0.0)).with_y(0.0).dot(forward(t)) / (1.0 + slant(t).powi(2)).sqrt();
+        t += (world - on_road(w, t, 0.0)).with_y(0.0).dot(w.forward(t)) / (1.0 + w.slant(t).powi(2)).sqrt();
     }
-    (t, (world - on_road(t, 0.0)).dot(forward(t).cross(DVec3::Y)) as f32)
+    (t, (world - on_road(w, t, 0.0)).dot(w.forward(t).cross(DVec3::Y)) as f32)
 }
 
 /// The land beside the road: `u` metres right of it (measured square to
 /// it), on the row `t`. Returns the place's x, too. Where there is a tunnel
 /// this is the land over it.
-fn land(t: f64, u: f32) -> (f64, f32) {
-    ground(t, u, route::underground((t / PIECE).floor() as i64))
+fn land(w: &Way, t: f64, u: f32) -> (f64, f32) {
+    ground(w, t, u, w.underground((t / PIECE).floor() as i64))
 }
 
 /// The same, over a tunnel or not: both, where one begins.
-fn ground(t: f64, u: f32, over: bool) -> (f64, f32) {
-    let slant = slant(t);
+fn ground(w: &Way, t: f64, u: f32, over: bool) -> (f64, f32) {
+    let slant = w.slant(t);
     let s = (1.0 + slant * slant).sqrt();
-    let x = aside(t) + u as f64 * s;
-    let across = height(t + (u as f64).clamp(-150.0, 150.0) * slant / s) as f32;
+    let x = w.aside(t) + u as f64 * s;
+    let across = w.height(t + (u as f64).clamp(-150.0, 150.0) * slant / s) as f32;
     let d = u.abs();
-    let c = lie(t);
+    let c = lie(w, t);
     let p = Vec2::new(x as f32, -t as f32);
     let rolling = fbm(p.x / 330.0, p.y / 330.0, 0, 3, 41);
     let ridge = 1.0 - (2.0 * fbm(p.x / 1300.0 + 9.0, p.y / 1300.0, 0, 4, 77) - 1.0).abs();
-    let mut wild = swell(t) as f32 + c.rolling * (rolling - 0.42) + c.ridge * smoothstep(500.0, 1800.0, d) * ridge.powi(3);
+    let mut wild = w.swell(t) as f32 + c.rolling * (rolling - 0.42) + c.ridge * smoothstep(500.0, 1800.0, d) * ridge.powi(3);
     // Just under the asphalt, a shallow ditch, then away into the country.
     let mut side = across - 0.5 - 0.9 * smoothstep(17.5, 23.0, d) + 0.8 * smoothstep(25.0, 34.0, d);
     // Into a tunnel the road goes through a cutting.
-    for (tunnel, middle) in route::tunnels() {
-        let deep = tunnel.deep(t - middle);
+    for tunnel in &w.tunnels {
+        let deep = tunnel.deep(t - tunnel.middle);
         if deep > 0.0 {
             let lift = ((tunnel.dig + tunnel.hill) * deep) as f32;
             side += lift * if over { 1.0 } else { smoothstep(18.5, 21.0 + 1.7 * lift, d) };
             wild += (tunnel.hill * deep) as f32 * (1.0 - smoothstep(500.0, 1500.0, d));
         }
     }
-    for (sight, at) in sights() {
-        if sight.hill.0 == 0.0 || (t - at).abs() > 700.0 {
+    for sight in &w.sights {
+        if sight.hill.0 == 0.0 || (t - sight.t).abs() > 700.0 {
             continue;
         }
-        let off = Vec2::new((t - at) as f32, u - sight.aside).length();
+        let off = Vec2::new((t - sight.t) as f32, u - sight.aside).length();
         if off < sight.hill.1 + 28.0 {
             wild += sights::hill(sight.hill, off);
         }
     }
     let mut river = None;
-    for (span, middle) in route::spans() {
-        let off = t - middle;
+    for span in &w.bridges {
+        let off = t - span.middle;
         if off.abs() < span.half {
             let (under, valley) = span.gap(off);
             side -= under as f32;
             wild -= valley as f32;
-            river = Some((span.level(*middle) as f32, span.water as f32, off.abs() as f32));
+            river = Some((w.river(span) as f32, span.water as f32, off.abs() as f32));
         }
     }
     let mut y = side + (wild - side) * smoothstep(32.0, 260.0, d);
@@ -132,24 +137,18 @@ fn ground(t: f64, u: f32, over: bool) -> (f64, f32) {
         // Banks above the water, and a bed below it.
         y = y.max(level + 1.0) * smoothstep(wide, wide + 40.0, off) + (level - 4.0) * (1.0 - smoothstep(wide, wide + 40.0, off));
     }
-    let lake = route::lake(t, u);
+    let lake = w.lake(t, u);
     if lake > 0.0 {
         y += (route::LAKE - 5.0 - y) * lake;
-    } else if u < 0.0 && d > 32.0 && route::lake(t, -1000.0) > 0.0 {
+    } else if u < 0.0 && d > 32.0 && w.lake(t, -1000.0) > 0.0 {
         y = y.max(route::LAKE + 1.0);
     }
     (x, y)
 }
 
-/// The sights, and where along the way they are.
-fn sights() -> &'static [(&'static sights::Sight, f64)] {
-    static ALL: std::sync::OnceLock<Vec<(&'static sights::Sight, f64)>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| SIGHTS.iter().map(|s| (s, route::at(s.km * 1000.0))).collect())
-}
-
 /// The land's character `t` along.
-fn lie(t: f64) -> Country {
-    country(route::along(t) / 1000.0)
+fn lie(w: &Way, t: f64) -> Country {
+    country(w, w.along(t) / 1000.0)
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -161,6 +160,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// the pieces of road there are now.
 #[derive(Resource)]
 pub struct Road {
+    pub way: &'static Way,
     pub origin: DVec2,
     /// Where the drive began, and which way.
     begin: (f64, f32),
@@ -174,15 +174,15 @@ enum Piece {
 
 impl Default for Road {
     fn default() -> Self {
-        Self::from_km(0.0, 1.0)
+        Self::from_km(&route::ways()[0], 0.0, 1.0)
     }
 }
 
 impl Road {
     /// A road whose zero is near a place on it.
-    fn from_km(km: f64, way: f32) -> Self {
-        let t = route::at(km * 1000.0);
-        Self { origin: (on_road(t, 0.0).xz() / GRAIN).round() * GRAIN, begin: (t, way), pieces: HashMap::new() }
+    fn from_km(w: &'static Way, km: f64, way: f32) -> Self {
+        let t = w.at(km * 1000.0);
+        Self { way: w, origin: (on_road(w, t, 0.0).xz() / GRAIN).round() * GRAIN, begin: (t, way), pieces: HashMap::new() }
     }
 
     fn world(&self, at: Vec3) -> DVec3 {
@@ -200,16 +200,18 @@ impl Road {
     /// How far along the boards a place is, m, and which way `heading` goes
     /// there: 1 southwards.
     pub fn course(&self, at: Vec3, heading: Vec3) -> (f64, f64) {
-        let (t, _) = locate(self.world(at));
-        (route::along(t), if heading.dot(forward(t).as_vec3()) < 0.0 { -1.0 } else { 1.0 })
+        let w = self.way;
+        let (t, _) = locate(w, self.world(at));
+        (w.along(t), if heading.dot(w.forward(t).as_vec3()) < 0.0 { -1.0 } else { 1.0 })
     }
 
     /// The tunnel close by, if there is one: where it is dry in the rain.
     pub fn roof(&self, near: Vec3) -> Option<Roof> {
+        let w = self.way;
         let t = -self.world(near).z;
-        let (tunnel, middle) = route::tunnels().iter().find(|(tunnel, middle)| (t - middle).abs() < tunnel.long as f64 * PIECE / 2.0 + 200.0)?;
+        let tunnel = self.way.tunnels.iter().find(|tunnel| (t - tunnel.middle).abs() < tunnel.long as f64 * PIECE / 2.0 + 200.0)?;
         let half = tunnel.long as f64 * PIECE / 2.0;
-        Some(Roof([(middle - half, 1.0), (middle + half, -1.0)].map(|(t, way)| (self.local(on_road(t, 0.0)), forward(t).as_vec3() * way))))
+        Some(Roof([(tunnel.middle - half, 1.0), (tunnel.middle + half, -1.0)].map(|(t, way)| (self.local(on_road(w, t, 0.0)), w.forward(t).as_vec3() * way))))
     }
 }
 
@@ -233,14 +235,15 @@ pub fn start(world: &World) -> Transform {
 /// On the hard shoulder beside where the car is.
 pub fn lay_by(world: &World, car: Entity) -> Transform {
     let (Some(road), Some(at)) = (world.get_resource::<Road>(), world.get::<Position>(car)) else { return start(world) };
-    let (t, u) = locate(road.world(at.0));
+    let (t, u) = locate(road.way, road.world(at.0));
     let way = if u < 0.0 { -1.0 } else { 1.0 };
     pose(road, t, way * SHOULDER, way)
 }
 
 fn pose(road: &Road, t: f64, u: f32, way: f32) -> Transform {
-    let at = road.local(on_road(t, u)) + Vec3::Y * 0.7;
-    Transform::from_translation(at).looking_to(forward(t).as_vec3() * way, Vec3::Y)
+    let w = road.way;
+    let at = road.local(on_road(w, t, u)) + Vec3::Y * 0.7;
+    Transform::from_translation(at).looking_to(w.forward(t).as_vec3() * way, Vec3::Y)
 }
 
 /// A piece of road worked out: shapes and colliders, from its anchor.
@@ -254,6 +257,8 @@ struct Plan {
     things: Shape,
     /// Shines by itself.
     lamps: Shape,
+    /// Shines by night: windows, and red lights on what is high.
+    windows: Shape,
     water: Shape,
     trees: Growth,
     turbines: Vec<(Vec3, Quat)>,
@@ -263,13 +268,13 @@ struct Plan {
     trunks: Vec<(Vec3, Quat, Collider)>,
 }
 
-/// Works out piece `k`. Depends on nothing else.
-fn plan(k: i64) -> Plan {
+/// Works out piece `k` of a way. Depends on nothing else.
+fn plan(w: &Way, k: i64) -> Plan {
     let from = k as f64 * PIECE;
     // On a grid the grass repeats on.
-    let anchor = DVec3::new((aside(from + PIECE / 2.0) / 8.0).round() * 8.0, 0.0, -from);
+    let anchor = DVec3::new((w.aside(from + PIECE / 2.0) / 8.0).round() * 8.0, 0.0, -from);
     let local = |p: DVec3| (p - anchor).as_vec3();
-    let road = |t: f64, u: f32, lift: f32| local(on_road(t, u)) + Vec3::Y * lift;
+    let road = |t: f64, u: f32, lift: f32| local(on_road(w, t, u)) + Vec3::Y * lift;
     let r = |n: i32| hash(n, k as i32, 501);
 
     // Asphalt, with the wheels' dark tracks in the lanes.
@@ -326,14 +331,14 @@ fn plan(k: i64) -> Plan {
     /// So many of them can be driven on.
     const NEAR: u32 = 20;
     let mut solid_land: Vec<[u32; 3]> = Vec::new();
-    let over = route::underground(k);
-    let land = |t: f64, u: f32| ground(t, u, over);
+    let over = w.underground(k);
+    let land = |t: f64, u: f32| ground(w, t, u, over);
     let mut fields = Shape::default();
     for side in [-1.0f32, 1.0] {
         let first = fields.positions.len() as u32;
         for row in 0..=FIELDS {
             let t = from + PIECE * row as f64 / FIELDS as f64;
-            let c = lie(t);
+            let c = lie(w, t);
             for u in COLUMNS {
                 let (x, y) = land(t, side * u);
                 // The slope, from neighbours: the same seen from either piece.
@@ -397,13 +402,13 @@ fn plan(k: i64) -> Plan {
         }
         for post in 0..64 {
             let t = from + 4.0 * post as f64;
-            let turn = Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+            let turn = Transform::default().looking_to(w.forward(t).as_vec3(), Vec3::Y).rotation;
             things.cuboid(Transform::from_translation(road(t, side * (RAIL + 0.12), 0.1)).with_rotation(turn), Vec3::new(0.10, 1.2, 0.12), steel * 0.7);
         }
         // Delineators: white, a slanted black band, a reflector.
-        for post in 0..if over || route::on_bridge(k) { 0 } else { 5 } {
+        for post in 0..if over || w.on_bridge(k) { 0 } else { 5 } {
             let t = from + PIECE * (post as f64 + 0.5) / 5.0;
-            let turn = Transform::default().looking_to(forward(t).as_vec3() * side, Vec3::Y).rotation;
+            let turn = Transform::default().looking_to(w.forward(t).as_vec3() * side, Vec3::Y).rotation;
             let at = Transform::from_translation(road(t, side * 18.1, -0.3)).with_rotation(turn);
             things.cuboid(at * Transform::from_xyz(0.0, 0.55, 0.0), Vec3::new(0.13, 1.1, 0.10), white);
             things.cuboid(at * Transform::from_xyz(0.0, 0.95, 0.0), Vec3::new(0.135, 0.22, 0.105), srgb(0.05, 0.05, 0.05));
@@ -432,20 +437,20 @@ fn plan(k: i64) -> Plan {
         }
     }
 
-    let here = lie(from + PIECE / 2.0);
+    let here = lie(w, from + PIECE / 2.0);
     let (mut lamps, mut water) = (Shape::default(), Shape::default());
     if over {
-        tunnel(k, from, &road, &mut things, &mut lamps);
+        tunnel(w, k, from, &road, &mut things, &mut lamps);
     } else {
-        furnish(k, from, &here, &road, &r, &mut things);
+        furnish(w, k, from, &here, &road, &r, &mut things);
     }
-    bridge(k, from, &road, &mut things);
-    waters(from, &local, &mut water, &mut things);
-    for sight in &SIGHTS {
-        let t = route::at(sight.km * 1000.0);
+    bridge(w, k, from, &road, &mut things);
+    waters(w, from, &local, &mut water, &mut things);
+    for sight in &w.sights {
+        let t = sight.t;
         if (from..from + PIECE).contains(&t) {
             let (x, y) = land(t, sight.aside);
-            let to_road = Transform::default().looking_to(forward(t).cross(DVec3::Y).as_vec3() * -sight.aside.signum(), Vec3::Y).rotation;
+            let to_road = Transform::default().looking_to(w.forward(t).cross(DVec3::Y).as_vec3() * -sight.aside.signum(), Vec3::Y).rotation;
             sight.build(&mut things, Transform::from_translation(local(DVec3::new(x, y as f64, -t))).with_rotation(to_road), k as u32);
         }
     }
@@ -457,9 +462,9 @@ fn plan(k: i64) -> Plan {
     for (side, low, high, near) in [(13.0f64, 25.0f32, 230.0f32, true), (34.0, 230.0, 1300.0, false)] {
         let (j0, j1) = ((from / side).ceil() as i64, ((from + PIECE) / side).ceil() as i64);
         for j in j0..j1 {
-            let middle = aside(j as f64 * side);
+            let middle = w.aside(j as f64 * side);
             let reach = high as f64 * 1.2;
-            let c = lie(j as f64 * side);
+            let c = lie(w, j as f64 * side);
             for i in ((middle - reach) / side) as i64..((middle + reach) / side) as i64 {
                 let (a, b) = (i as i32, j as i32);
                 let r = |n: u32| hash(a, b, 700 + n + 50 * near as u32);
@@ -468,8 +473,8 @@ fn plan(k: i64) -> Plan {
                 if r(2) > if scenery::wood(p) > c.wood { 0.85 } else { 0.03 } {
                     continue;
                 }
-                let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
-                if !(low..high).contains(&u.abs()) || clearing(k, t, u, &here) {
+                let u = ((x - w.aside(t)) / (1.0 + w.slant(t).powi(2)).sqrt()) as f32;
+                if !(low..high).contains(&u.abs()) || clearing(w, k, t, u, &here) {
                     continue;
                 }
                 let at = local(DVec3::new(x, land(t, u).1 as f64 - 0.1, -t));
@@ -482,22 +487,35 @@ fn plan(k: i64) -> Plan {
             }
         }
     }
-    farm(k, from, &here, &local, &mut things, &mut trees);
+    farm(w, k, from, &here, &local, &mut things, &mut trees);
 
     let mut turbines = Vec::new();
     if k.rem_euclid(5) == 2 && r(25) < here.turbines {
         for n in 0..3 {
             let u = (420.0 + 260.0 * r(20 + n)) * if r(23) > 0.5 { 1.0 } else { -1.0 };
             let t = from + PIECE * (n as f64 + 0.5) / 3.0;
-            if route::wet(t, u) {
+            if w.wet(t, u) {
                 continue;
             }
             let (x, y) = land(t, u);
             let foot = local(DVec3::new(x, y as f64 - 2.0, -t));
             let turn = Quat::from_rotation_y(0.5 + 0.2 * r(24));
             landmarks::tower(&mut things, foot, turn);
+            things.lamp(Transform::from_translation(foot + Vec3::Y * 76.6), Vec3::splat(1.1), RED);
             turbines.push((foot + landmarks::hub(turn), turn * Quat::from_rotation_z(n as f32)));
         }
+    }
+
+    // Behind some of the windows somebody is up.
+    let mut windows = Shape::default();
+    for (n, pane) in things.panes.drain(..).enumerate() {
+        let r = |s: u32| hash(n as i32, k as i32, 530 + s);
+        let color = match pane.lamp {
+            Some(color) => color,
+            None if r(0) < 0.42 => Vec3::new(1.0, 0.62 + 0.22 * r(1), 0.26 + 0.40 * r(1) * r(1)) * (0.35 + 0.75 * r(2)),
+            None => continue,
+        };
+        windows.cuboid(pane.at, pane.size, color);
     }
 
     let points = |shape: &Shape| shape.positions.iter().map(|p| Vec3::from_array(*p)).collect::<Vec<_>>();
@@ -515,6 +533,7 @@ fn plan(k: i64) -> Plan {
         land: fields,
         things,
         lamps,
+        windows,
         water,
         trees,
         turbines,
@@ -541,22 +560,22 @@ fn soil(c: &Country, p: Vec2, u: f32) -> Vec3 {
 
 /// What stands on the fields near the road: hedges, vines, fruit trees,
 /// cows, bales.
-fn farm(k: i64, from: f64, c: &Country, local: &dyn Fn(DVec3) -> Vec3, things: &mut Shape, trees: &mut Growth) {
+fn farm(w: &Way, k: i64, from: f64, c: &Country, local: &dyn Fn(DVec3) -> Vec3, things: &mut Shape, trees: &mut Growth) {
     const SIDE: f64 = 7.0;
     // Where a point of the land's grid is, and what grows there.
     let find = |i: i64, j: i64, dx: f64, dz: f64| {
         let (x, t) = ((i as f64 + dx) * SIDE, (j as f64 + dz) * SIDE);
-        let u = ((x - aside(t)) / (1.0 + slant(t).powi(2)).sqrt()) as f32;
+        let u = ((x - w.aside(t)) / (1.0 + w.slant(t).powi(2)).sqrt()) as f32;
         (x, t, u)
     };
-    let place = |x: f64, t: f64, u: f32| local(DVec3::new(x, land(t, u).1 as f64, -t));
+    let place = |x: f64, t: f64, u: f32| local(DVec3::new(x, land(w, t, u).1 as f64, -t));
     let (j0, j1) = ((from / SIDE).ceil() as i64, ((from + PIECE) / SIDE).ceil() as i64);
     for j in j0..j1 {
-        let middle = aside(j as f64 * SIDE);
+        let middle = w.aside(j as f64 * SIDE);
         for i in ((middle - 330.0) / SIDE) as i64..((middle + 330.0) / SIDE) as i64 {
             let r = |n: u32| hash(i as i32, j as i32, 900 + n);
             let (x, t, u) = find(i, j, 0.0, 0.0);
-            if !(30.0..260.0).contains(&u.abs()) || clearing(k, t, u, c) || (route::in_cutting(k) && u.abs() < 150.0) {
+            if !(30.0..260.0).contains(&u.abs()) || clearing(w, k, t, u, c) || (w.in_cutting(k) && u.abs() < 150.0) {
                 continue;
             }
             let p = Vec2::new(x as f32, -t as f32);
@@ -599,28 +618,28 @@ fn farm(k: i64, from: f64, c: &Country, local: &dyn Fn(DVec3) -> Vec3, things: &
 
 /// Where a power line's pylon of piece `k` stands, if a line runs there: in
 /// the world, and how it is turned.
-fn pylon(k: i64) -> Option<(DVec3, Quat)> {
-    if route::underground(k) || route::lake((k as f64 + 0.5) * PIECE, -1000.0) > 0.0 {
+fn pylon(w: &Way, k: i64) -> Option<(DVec3, Quat)> {
+    if w.underground(k) || w.lake((k as f64 + 0.5) * PIECE, -1000.0) > 0.0 {
         return None;
     }
     let line = k.div_euclid(26);
-    if hash(line as i32, 0, 505) > 0.6 || lie(k as f64 * PIECE).town > 0.6 {
+    if hash(line as i32, 0, 505) > 0.6 || lie(w, k as f64 * PIECE).town > 0.6 {
         return None;
     }
     let u = (130.0 + 90.0 * hash(line as i32, 1, 505)) * if hash(line as i32, 2, 505) > 0.5 { 1.0 } else { -1.0 };
     let t = (k as f64 + 0.5) * PIECE;
-    let (x, y) = land(t, u);
-    Some((DVec3::new(x, y as f64, -t), Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation))
+    let (x, y) = land(w, t, u);
+    Some((DVec3::new(x, y as f64, -t), Transform::default().looking_to(w.forward(t).as_vec3(), Vec3::Y).rotation))
 }
 
 /// Where a village stands: which side, if any.
-fn village(k: i64, c: &Country) -> Option<f32> {
-    (k.rem_euclid(5) == 3 && !route::on_bridge(k) && !route::underground(k) && hash(3, k as i32, 502) < c.villages).then(|| if hash(1, k as i32, 502) > 0.5 { 1.0 } else { -1.0 })
+fn village(w: &Way, k: i64, c: &Country) -> Option<f32> {
+    (k.rem_euclid(5) == 3 && !w.on_bridge(k) && !w.underground(k) && hash(3, k as i32, 502) < c.villages).then(|| if hash(1, k as i32, 502) > 0.5 { 1.0 } else { -1.0 })
 }
 
 /// Whether another road crosses over in this piece.
-fn overpass(k: i64) -> bool {
-    k.rem_euclid(9) == 4 && !route::on_bridge(k) && !route::in_cutting(k)
+fn overpass(w: &Way, k: i64) -> bool {
+    k.rem_euclid(9) == 4 && !w.on_bridge(k) && !w.in_cutting(k)
 }
 
 /// Where in it.
@@ -630,20 +649,21 @@ fn crossing(k: i64) -> f64 {
 
 /// The deck of a bridge under the road, its pillars, and what it crosses on
 /// a sign.
-fn bridge(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut Shape) {
+fn bridge(w: &Way, k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut Shape) {
     let (concrete, steel, blue, white) = (srgb(0.68, 0.67, 0.64), srgb(0.50, 0.53, 0.56), srgb(0.02, 0.16, 0.52), srgb(0.93, 0.93, 0.91));
-    for (span, middle) in route::spans() {
+    for span in &w.bridges {
+        let middle = span.middle;
         for way in [1.0f32, -1.0] {
             let t = middle - way as f64 * (span.half + 45.0);
             if (from..from + PIECE).contains(&t) {
-                let at = Transform::from_translation(road(t, way * 21.0, 0.0)).with_rotation(Transform::default().looking_to(forward(t).as_vec3() * way, Vec3::Y).rotation);
-                let wide = letters::width(span.name, 0.7) + 1.0;
+                let at = Transform::from_translation(road(t, way * 21.0, 0.0)).with_rotation(Transform::default().looking_to(w.forward(t).as_vec3() * way, Vec3::Y).rotation);
+                let wide = letters::width(&span.name, 0.7) + 1.0;
                 things.cuboid(at * Transform::from_xyz(0.0, 1.0, -0.1), Vec3::new(0.14, 4.4, 0.14), steel);
                 things.cuboid(at * Transform::from_xyz(0.0, 3.0, -0.02), Vec3::new(wide, 1.3, 0.08), blue);
-                things.text(at * Transform::from_xyz(0.0, 3.0, 0.035), span.name, 0.7, white);
+                things.text(at * Transform::from_xyz(0.0, 3.0, 0.035), &span.name, 0.7, white);
             }
         }
-        if !route::on_bridge(k) || (from + PIECE / 2.0 - middle).abs() > span.half + PIECE / 2.0 {
+        if !w.on_bridge(k) || (from + PIECE / 2.0 - middle).abs() > span.half + PIECE / 2.0 {
             continue;
         }
         const STEPS: usize = 32;
@@ -661,11 +681,11 @@ fn bridge(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut 
         // Pillars every 64 m, from the ground up.
         for n in 0..4 {
             let t = from + 64.0 * n as f64 + 32.0;
-            let deep = (height(t) - land(t, 0.0).1 as f64) as f32;
+            let deep = (w.height(t) - land(w, t, 0.0).1 as f64) as f32;
             if (t - middle).abs() > span.half || deep < 6.0 {
                 continue;
             }
-            let turn = Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+            let turn = Transform::default().looking_to(w.forward(t).as_vec3(), Vec3::Y).rotation;
             for u in [-6.5f32, 6.5] {
                 things.cuboid(Transform::from_translation(road(t, u, -2.2 - deep / 2.0)).with_rotation(turn), Vec3::new(4.4, deep + 1.0, 2.6), concrete * 0.92);
             }
@@ -674,30 +694,30 @@ fn bridge(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut 
 }
 
 /// Rivers under the bridges, and the lake with its boats.
-fn waters(from: f64, local: &dyn Fn(DVec3) -> Vec3, water: &mut Shape, things: &mut Shape) {
+fn waters(w: &Way, from: f64, local: &dyn Fn(DVec3) -> Vec3, water: &mut Shape, things: &mut Shape) {
     let mut sheet = |t0: f64, t1: f64, u: &[f32], level: f64| {
         let rows: Vec<Vec<_>> = [t0, t1]
             .iter()
-            .map(|t| u.iter().map(|u| (local(DVec3::new(aside(*t) + *u as f64 * (1.0 + slant(*t).powi(2)).sqrt(), level, -t)), Vec3::ONE, Vec2::ZERO)).collect())
+            .map(|t| u.iter().map(|u| (local(DVec3::new(w.aside(*t) + *u as f64 * (1.0 + w.slant(*t).powi(2)).sqrt(), level, -t)), Vec3::ONE, Vec2::ZERO)).collect())
             .collect();
         water.ribbon(&rows, false);
     };
-    for (span, middle) in route::spans() {
-        let reach = span.water + 26.0;
+    for span in &w.bridges {
+        let (reach, middle) = (span.water + 26.0, span.middle);
         let (a, b) = ((middle - reach).max(from), (middle + reach).min(from + PIECE));
         if a < b {
-            sheet(a, b, &[-4800.0, -1500.0, -400.0, 0.0, 400.0, 1500.0, 4800.0], span.level(*middle));
+            sheet(a, b, &[-4800.0, -1500.0, -400.0, 0.0, 400.0, 1500.0, 4800.0], w.river(span));
         }
     }
-    if route::lake(from, -1000.0) + route::lake(from + PIECE, -1000.0) > 0.0 {
+    if w.lake(from, -1000.0) + w.lake(from + PIECE, -1000.0) > 0.0 {
         for i in 0..4 {
             sheet(from + 64.0 * i as f64, from + 64.0 * (i + 1) as f64, &[-4800.0, -2400.0, -1000.0, -300.0, -56.0], route::LAKE as f64);
         }
         for n in 0..5 {
             let r = |i: i32| hash(n, i, (from / PIECE) as i64 as u32);
             let (t, u) = (from + PIECE * r(0) as f64, -190.0 - 900.0 * r(1) * r(1));
-            if route::lake(t, u) > 0.9 {
-                let at = local(DVec3::new(aside(t) + u as f64, route::LAKE as f64, -t));
+            if w.lake(t, u) > 0.9 {
+                let at = local(DVec3::new(w.aside(t) + u as f64, route::LAKE as f64, -t));
                 sights::boat(things, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(r(2) * TAU) * Quat::from_rotation_z(0.12)), (r(3) * 9999.0) as u32);
             }
         }
@@ -705,11 +725,11 @@ fn waters(from: f64, local: &dyn Fn(DVec3) -> Vec3, water: &mut Shape, things: &
 }
 
 /// A tunnel's tubes, their lights, and the walls round its mouths.
-fn tunnel(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut Shape, lamps: &mut Shape) {
+fn tunnel(w: &Way, k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut Shape, lamps: &mut Shape) {
     const HIGH: f32 = 6.8;
     const WALL: f32 = 17.3;
     let (concrete, tile, dark) = (srgb(0.50, 0.49, 0.46), srgb(0.80, 0.80, 0.74), srgb(0.34, 0.34, 0.33));
-    let turn = |t: f64| Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+    let turn = |t: f64| Transform::default().looking_to(w.forward(t).as_vec3(), Vec3::Y).rotation;
     for i in 0..32 {
         let t = from + 8.0 * i as f64 + 4.0;
         let (at, turn) = (|u: f32, y: f32| Transform::from_translation(road(t, u, y)), turn(t));
@@ -733,48 +753,51 @@ fn tunnel(k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, things: &mut 
             }
         }
     }
-    for (tunnel, middle) in route::tunnels() {
-        let first = tunnel.first(*middle);
+    for tunnel in &w.tunnels {
+        let first = tunnel.first();
         for (piece, end, way) in [(first, from, 1.0f32), (first + tunnel.long - 1, from + PIECE, -1.0)] {
             if piece != k {
                 continue;
             }
-            let base = height(end) as f32;
+            let base = w.height(end) as f32;
             let turn = turn(end);
             for n in -46..=46 {
                 let u = n as f32 * 2.0;
-                let (top, open) = (ground(end, u, true).1 - base + 1.0, ground(end, u, false).1 - base);
+                let (top, open) = (ground(w, end, u, true).1 - base + 1.0, ground(w, end, u, false).1 - base);
                 let low = if u.abs() < WALL { HIGH } else { open - 1.0 };
                 if top - 1.0 > open + 0.2 && top > low {
                     things.cuboid(Transform::from_translation(road(end, u, (top + low) / 2.0)).with_rotation(turn), Vec3::new(2.04, top - low, 1.0), concrete);
                 }
             }
-            let face = Transform::from_translation(road(end, way * 9.0, HIGH + 1.5)).with_rotation(Transform::default().looking_to(forward(end).as_vec3() * way, Vec3::Y).rotation);
-            things.text(face * Transform::from_xyz(0.0, 0.0, 0.6), tunnel.name, 1.0, srgb(0.95, 0.95, 0.92));
+            let face = Transform::from_translation(road(end, way * 9.0, HIGH + 1.5)).with_rotation(Transform::default().looking_to(w.forward(end).as_vec3() * way, Vec3::Y).rotation);
+            things.text(face * Transform::from_xyz(0.0, 0.0, 0.6), &tunnel.name, 1.0, srgb(0.95, 0.95, 0.92));
         }
     }
 }
 
 /// Nothing grows here.
-fn clearing(k: i64, t: f64, u: f32, c: &Country) -> bool {
-    let bridge = overpass(k) && u.abs() < 190.0 && (t - crossing(k)).abs() < 24.0;
-    let sight = sights().iter().any(|(s, at)| (t - at).abs() < 120.0 && (u - s.aside).abs() < if s.hill.0 > 0.0 { 60.0 } else { 90.0 });
+fn clearing(w: &Way, k: i64, t: f64, u: f32, c: &Country) -> bool {
+    let bridge = overpass(w, k) && u.abs() < 190.0 && (t - crossing(k)).abs() < 24.0;
+    let sight = w.sights.iter().any(|s| (t - s.t).abs() < 120.0 && (u - s.aside).abs() < if s.hill.0 > 0.0 { 60.0 } else { 90.0 });
     // Among a city's blocks there are few trees.
     let built = c.town > 0.3 && (40.0..420.0).contains(&u.abs()) && hash((u * 3.0) as i32, k as i32, 506) < c.town;
     // A view of the lake.
-    let view = (-260.0..0.0).contains(&u) && route::lake(t, -1000.0) > 0.3 && hash((t * 7.0) as i32, 5, 506) > 0.12;
-    bridge || built || view || route::wet(t, u) || sight || village(k, c).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
+    let view = (-260.0..0.0).contains(&u) && w.lake(t, -1000.0) > 0.3 && hash((t * 7.0) as i32, 5, 506) > 0.12;
+    // Nor before the signs of a junction, on either side.
+    let side = u.signum() as f64;
+    let sign = u.abs() < 48.0 && w.junctions.iter().any(|j| (-130.0..12.0).contains(&((t - j) * side + 250.0)));
+    bridge || sign || built || view || w.wet(t, u) || sight || village(w, k, c).is_some_and(|side| (110.0..310.0).contains(&(u * side)))
 }
 
 /// The signs about speed for those who drive `way`: at which km, and the
 /// limit, or none any more.
-fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
+fn limit_signs(w: &Way, way: f32) -> Vec<(f64, Option<u32>)> {
     let mut all = Vec::new();
-    let mut edges: Vec<f64> = route::LIMITS.iter().flat_map(|l| [l.0, l.1]).collect();
+    let mut edges: Vec<f64> = w.limits.iter().flat_map(|l| [l.0, l.1]).collect();
     edges.sort_by(f64::total_cmp);
     for (i, edge) in edges.iter().enumerate() {
-        let after = route::limit(edge + 0.01 * way as f64);
-        if after != route::limit(edge - 0.01 * way as f64) {
+        let after = w.limit(edge + 0.01 * way as f64);
+        if after != w.limit(edge - 0.01 * way as f64) {
             all.push((*edge, after));
         }
         // Again every two kilometres or so, to remind them.
@@ -782,7 +805,7 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
             let n = ((next - edge) / 2.0) as i32;
             for k in 1..=n {
                 let km = edge + (next - edge) * k as f64 / (n + 1) as f64;
-                if let Some(limit) = route::limit(km) {
+                if let Some(limit) = w.limit(km) {
                     all.push((km, Some(limit)));
                 }
             }
@@ -793,19 +816,20 @@ fn limit_signs(way: f32) -> Vec<(f64, Option<u32>)> {
 
 /// Signs, bridges, noise walls, villages: what piece `k` has beside and
 /// over it.
-fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
+fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3, r: &dyn Fn(i32) -> f32, things: &mut Shape) {
     let (white, blue, black, steel, concrete) = (srgb(0.93, 0.93, 0.91), srgb(0.02, 0.16, 0.52), srgb(0.03, 0.03, 0.035), srgb(0.50, 0.53, 0.56), srgb(0.66, 0.65, 0.62));
     // Facing the traffic that goes `way` along the road.
     let facing = |t: f64, u: f32, y: f32, way: f32| {
-        Transform::from_translation(road(t, u, y)).with_rotation(Transform::default().looking_to(forward(t).as_vec3() * way, Vec3::Y).rotation)
+        Transform::from_translation(road(t, u, y)).with_rotation(Transform::default().looking_to(w.forward(t).as_vec3() * way, Vec3::Y).rotation)
     };
     let kind = k.rem_euclid(12);
+    let (over, home) = (w.in_cutting(k), "DEUTSCHLAND".to_string());
     for way in [1.0f32, -1.0] {
         // Kilometre boards, every 500 m along the road.
-        let first = (route::along(from) / 500.0).ceil() as i64;
-        let next = (route::along(from + PIECE) / 500.0).ceil() as i64;
+        let first = (w.along(from) / 500.0).ceil() as i64;
+        let next = (w.along(from + PIECE) / 500.0).ceil() as i64;
         for half in first..next {
-            let at = facing(route::at(500.0 * half as f64), way * 18.6, 0.0, way);
+            let at = facing(w.at(500.0 * half as f64), way * 18.6, 0.0, way);
             let text = format!("{:.1}", half.abs() as f64 / 2.0);
             things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
             things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
@@ -813,8 +837,8 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
         }
         // Limits: where one begins or changes, and now and then in it; and
         // the end of them all.
-        for (at, sign) in limit_signs(way) {
-            let t = route::at(at * 1000.0);
+        for (at, sign) in limit_signs(w, way) {
+            let t = w.at(at * 1000.0);
             if !(from..from + PIECE).contains(&t) {
                 continue;
             }
@@ -840,8 +864,8 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             }
         }
         // The grey box that flashes.
-        for (at, whose) in route::CAMERAS {
-            let t = route::at(at * 1000.0);
+        for (at, whose) in w.cameras.iter().copied() {
+            let t = w.at(at * 1000.0);
             if whose == way && (from..from + PIECE).contains(&t) {
                 let at = facing(t, way * 17.9, 0.0, way);
                 things.round(at * Transform::from_xyz(0.0, -0.8, 0.0), 0.34, 0.34, 3.4, 16, srgb(0.42, 0.45, 0.47));
@@ -851,26 +875,28 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             }
         }
         // Signs over the carriageway: the next towns and how far.
-        if kind == 8 && !route::on_bridge(k) {
+        if kind == 8 && !w.on_bridge(k) {
             let t = from + 128.0;
             for u in [0.0, way * 18.4] {
                 things.cuboid(facing(t, u, 4.0, way), Vec3::new(0.45, 9.0, 0.45), steel);
             }
             things.cuboid(facing(t, way * 9.2, 8.2, way), Vec3::new(18.8, 0.5, 0.4), steel);
-            let here = route::along(t) / 1000.0;
-            for (n, city) in route::next(here, way).into_iter().take(2).enumerate() {
+            let here = w.along(t) / 1000.0;
+            for (n, city) in w.next(here, way).into_iter().take(2).enumerate() {
                 let far = (city.km - here).abs().round().max(1.0);
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
                 for (w, h, x, y) in [(8.0, 0.08, 0.0, 1.38), (8.0, 0.08, 0.0, -1.38), (0.08, 2.76, -3.98, 0.0), (0.08, 2.76, 3.98, 0.0)] {
                     things.cuboid(board * Transform::from_xyz(x, y, 0.06), Vec3::new(w, h, 0.02), white);
                 }
-                things.text(board * Transform::from_xyz(0.0, 0.62, 0.075), city.name, 0.88, white);
+                // Long names in smaller letters.
+                let high = 0.88 * (7.7 / letters::width(&city.name, 0.88)).min(1.0);
+                things.text(board * Transform::from_xyz(0.0, 0.62, 0.075), &city.name, high, white);
                 things.text(board * Transform::from_xyz(0.0, -0.66, 0.075), &format!("{far} KM"), 0.80, white);
             }
         }
         // Walls against the noise, by the woods' edge.
-        if ((9..=11).contains(&k.rem_euclid(23)) && way > 0.0 && !route::on_bridge(k)) || (c.town > 0.5 && (k + 2 * (way > 0.0) as i64).rem_euclid(7) < 4 && !route::on_bridge(k) && !route::in_cutting(k)) {
+        if ((9..=11).contains(&k.rem_euclid(23)) && way > 0.0 && !w.on_bridge(k)) || (c.town > 0.5 && (k + 2 * (way > 0.0) as i64).rem_euclid(7) < 4 && !w.on_bridge(k) && !w.in_cutting(k)) {
             for n in 0..64 {
                 let t = from + 4.0 * n as f64 + 2.0;
                 let color = if (n / 2) % 4 == 0 { srgb(0.62, 0.66, 0.60) } else { srgb(0.30, 0.42, 0.33) };
@@ -880,41 +906,93 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
         }
     }
     // Every city has its name beside the road.
-    for city in route::stops() {
+    for city in w.stops() {
         let s = city.km * 1000.0;
-        if !(route::along(from)..route::along(from + PIECE)).contains(&s) {
+        if !(w.along(from)..w.along(from + PIECE)).contains(&s) {
             continue;
         }
         for way in [1.0f32, -1.0] {
-            let at = facing(route::at(s), way * 21.5, 0.0, way);
-            let wide = letters::width(city.name, 1.1) + 1.4;
+            let at = facing(w.at(s), way * 21.5, 0.0, way);
+            let wide = letters::width(&city.name, 1.1) + 1.4;
             for side in [-1.0f32, 1.0] {
                 things.cuboid(at * Transform::from_xyz(side * wide * 0.35, 1.6, -0.12), Vec3::new(0.16, 5.0, 0.16), steel);
             }
             things.cuboid(at * Transform::from_xyz(0.0, 3.4, -0.05), Vec3::new(wide, 2.0, 0.10), steel);
             things.cuboid(at * Transform::from_xyz(0.0, 3.4, -0.01), Vec3::new(wide, 2.0, 0.10), white);
             things.cuboid(at * Transform::from_xyz(0.0, 3.4, 0.02), Vec3::new(wide - 0.14, 1.86, 0.10), blue);
-            things.text(at * Transform::from_xyz(0.0, 3.4, 0.085), city.name, 1.1, white);
+            things.text(at * Transform::from_xyz(0.0, 3.4, 0.085), &city.name, 1.1, white);
+        }
+    }
+    // Where another autobahn crosses: its name a little before, and the
+    // number of this one.
+    for (km, name) in &w.crossings {
+        for way in [1.0f32, -1.0] {
+            let s = (km - 0.25 * way as f64) * 1000.0;
+            if !(w.along(from)..w.along(from + PIECE)).contains(&s) || over {
+                continue;
+            }
+            let (number, wide) = (w.road(*km), letters::width(name, 0.72) + 3.6);
+            let at = facing(w.at(s), way * (20.0 + wide / 2.0), 0.0, way);
+            for side in [-1.0f32, 1.0] {
+                things.cuboid(at * Transform::from_xyz(side * wide * 0.36, 1.6, -0.12), Vec3::new(0.16, 5.4, 0.16), steel);
+            }
+            things.cuboid(at * Transform::from_xyz(0.0, 3.6, -0.01), Vec3::new(wide, 1.9, 0.10), white);
+            things.cuboid(at * Transform::from_xyz(0.0, 3.6, 0.02), Vec3::new(wide - 0.14, 1.76, 0.10), blue);
+            things.text(at * Transform::from_xyz(1.1, 3.6, 0.085), name, 0.72, white);
+            // Two roads that cross.
+            let mark = at * Transform::from_xyz(1.45 - wide / 2.0, 3.6, 0.08);
+            for turn in [0.75f32, -0.75] {
+                things.cuboid(mark * Transform::from_rotation(Quat::from_rotation_z(turn)), Vec3::new(0.20, 1.35, 0.02), white);
+            }
+            // Which road one is on, above it.
+            let tab = letters::width(number, 0.55) + 0.6;
+            things.cuboid(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.0), Vec3::new(tab, 0.85, 0.10), white);
+            things.cuboid(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.03), Vec3::new(tab - 0.12, 0.73, 0.10), blue);
+            things.text(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.085), number, 0.55, white);
+        }
+    }
+    // The border, or the sea: what lies beyond, twelve stars round it.
+    for (km, name, way) in [(-0.35, &w.abroad.0, -1.0f32), (w.length() + 0.35, &w.abroad.1, 1.0), (0.12, &home, 1.0), (w.length() - 0.12, &home, -1.0)] {
+        // Coming in, only from abroad.
+        let beyond = if km < w.length() / 2.0 { &w.abroad.0 } else { &w.abroad.1 };
+        let s = km * 1000.0;
+        if beyond.is_empty() || !(w.along(from)..w.along(from + PIECE)).contains(&s) {
+            continue;
+        }
+        let wide = (letters::width(name, 0.6) + 1.0).max(4.6);
+        let at = facing(w.at(s), way * (19.5 + wide / 2.0), 0.0, way);
+        for side in [-1.0f32, 1.0] {
+            things.cuboid(at * Transform::from_xyz(side * wide * 0.36, 1.8, -0.12), Vec3::new(0.18, 6.2, 0.18), steel);
+        }
+        things.cuboid(at * Transform::from_xyz(0.0, 4.0, 0.0), Vec3::new(wide, 4.2, 0.10), white);
+        things.cuboid(at * Transform::from_xyz(0.0, 4.0, 0.03), Vec3::new(wide - 0.14, 4.06, 0.10), srgb(0.02, 0.12, 0.55));
+        things.text(at * Transform::from_xyz(0.0, 4.0, 0.09), name, 0.6, white);
+        for star in 0..12 {
+            let (sin, cos) = (TAU * star as f32 / 12.0).sin_cos();
+            let place = at * Transform::from_xyz(sin * (wide / 2.0 - 0.45).min(4.0), 4.0 + cos * 1.6, 0.09);
+            for turn in 0..2 {
+                things.cuboid(place * Transform::from_rotation(Quat::from_rotation_z(0.785 * turn as f32)), Vec3::new(0.21, 0.21, 0.01), srgb(1.0, 0.80, 0.05));
+            }
         }
     }
     // The brown signs: what country this is.
-    for (n, region) in country::REGIONS.iter().enumerate() {
+    for (n, &(starts, land)) in w.lands().iter().enumerate() {
         for way in [1.0f32, -1.0] {
             // Seen on the way into it, which from the south is its far end.
-            let border = if way > 0.0 { region.from.max(1.0) } else { country::REGIONS.get(n + 1).map_or(route::length() + 1.0, |r| r.from) };
+            let border = if way > 0.0 { starts.max(1.0) } else { w.lands().get(n + 1).map_or(w.length() + 1.0, |r| r.0) };
             let s = (border + 0.3 * way as f64) * 1000.0;
-            if !(route::along(from)..route::along(from + PIECE)).contains(&s) {
+            if !(w.along(from)..w.along(from + PIECE)).contains(&s) {
                 continue;
             }
-            let (brown, wide) = (srgb(0.36, 0.20, 0.10), letters::width(region.name, 0.85) + 1.6);
-            let at = facing(route::at(s), way * (20.5 + wide / 2.0), 0.0, way);
+            let (brown, wide) = (srgb(0.36, 0.20, 0.10), letters::width(country::REGIONS[land].name, 0.85) + 1.6);
+            let at = facing(w.at(s), way * (20.5 + wide / 2.0), 0.0, way);
             for side in [-1.0f32, 1.0] {
                 things.cuboid(at * Transform::from_xyz(side * wide * 0.38, 1.6, -0.15), Vec3::new(0.18, 5.4, 0.18), steel);
             }
             things.cuboid(at * Transform::from_xyz(0.0, 3.5, -0.05), Vec3::new(wide, 2.7, 0.10), steel);
             things.cuboid(at * Transform::from_xyz(0.0, 3.5, 0.0), Vec3::new(wide, 2.7, 0.10), white);
             things.cuboid(at * Transform::from_xyz(0.0, 3.5, 0.03), Vec3::new(wide - 0.18, 2.52, 0.10), brown);
-            things.text(at * Transform::from_xyz(0.0, 3.0, 0.095), region.name, 0.85, white);
+            things.text(at * Transform::from_xyz(0.0, 3.0, 0.095), country::REGIONS[land].name, 0.85, white);
             // Hills over the name, as such signs have.
             for h in 0..5 {
                 let (x, high) = ((h as f32 - 2.0) * wide * 0.15, 0.25 + 0.5 * hash(h, n as i32, 507));
@@ -928,29 +1006,29 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             let h = |s: u32| hash(n, k as i32, 520 + s);
             let (row, side) = (n % 7, if (n / 7) % 2 == 0 { 1.0f32 } else { -1.0 });
             let u = side * ([52.0, 84.0, 122.0, 170.0, 230.0, 300.0, 390.0][row as usize] + 10.0 * h(0));
-            if h(1) > 0.8 * c.town || (overpass(k) && u.abs() < 90.0) || (route::in_cutting(k) && u.abs() < 140.0) || route::on_bridge(k) {
+            if h(1) > 0.8 * c.town || (overpass(w, k) && u.abs() < 90.0) || (w.in_cutting(k) && u.abs() < 140.0) || w.on_bridge(k) {
                 continue;
             }
             let t = from + PIECE * ((n / 14) as f64 + 0.15 + 0.7 * h(2) as f64) / 6.0;
-            if route::wet(t, u) {
+            if w.wet(t, u) {
                 continue;
             }
-            let (x, y) = land(t, u);
-            let at = road(t, 0.0, 0.0) + Vec3::new((x - aside(t)) as f32, y - height(t) as f32, 0.0);
-            let turn = Transform::default().looking_to(forward(t).as_vec3(), Vec3::Y).rotation;
+            let (x, y) = land(w, t, u);
+            let at = road(t, 0.0, 0.0) + Vec3::new((x - w.aside(t)) as f32, y - w.height(t) as f32, 0.0);
+            let turn = Transform::default().looking_to(w.forward(t).as_vec3(), Vec3::Y).rotation;
             let high = 8.0 + 14.0 * h(3) + if h(4) > 0.86 { 8.0 * row as f32 } else { 0.0 };
             country::block(things, Transform::from_translation(at).with_rotation(turn), Vec3::new(12.0 + 8.0 * h(5), high, 14.0 + 16.0 * h(6)), c.brick, (k as u32).wrapping_mul(97).wrapping_add(9000 + n as u32));
         }
     }
-    if let Some((foot, turn)) = pylon(k) {
-        let off = |world: DVec3| road(from, 0.0, 0.0) + (world - on_road(from, 0.0)).as_vec3();
+    if let Some((foot, turn)) = pylon(w, k) {
+        let off = |world: DVec3| road(from, 0.0, 0.0) + (world - on_road(w, from, 0.0)).as_vec3();
         country::pylon(things, off(foot), turn);
-        if let Some((next, _)) = pylon(k + 1).filter(|_| (k + 1).rem_euclid(26) != 0) {
+        if let Some((next, _)) = pylon(w, k + 1).filter(|_| (k + 1).rem_euclid(26) != 0) {
             country::wires(things, off(foot), off(next), turn);
         }
     }
     // A bridge across, with a van on it as often as not.
-    if overpass(k) {
+    if overpass(w, k) {
         let t = crossing(k);
         let at = facing(t, 0.0, 0.0, 1.0);
         let put = |x: f32, y: f32, z: f32| at * Transform::from_xyz(x, y, z);
@@ -965,7 +1043,7 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             let point = |i: usize, z: f32, foot: bool| {
                 let f = i as f32 / STEPS as f32;
                 let u = side * (47.0 + 125.0 * f);
-                let ground = land(t, u).1 - height(t) as f32 - 0.2;
+                let ground = land(w, t, u).1 - w.height(t) as f32 - 0.2;
                 let top = ground + (7.5 - ground) * (1.0 - smoothstep(0.0, 1.0, f)) + 0.35;
                 let (y, z) = if foot { (ground - 0.6, z * (1.0 + 0.32 * (top - ground))) } else { (top, z) };
                 at.transform_point(Vec3::new(u, y, z))
@@ -989,15 +1067,15 @@ fn furnish(k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32) -> Vec3,
             vehicle(things, put(-30.0 + 60.0 * r(3), 7.55, 2.2) * Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)), Kind::Van, white);
         }
     }
-    if let Some(side) = village(k, c) {
+    if let Some(side) = village(w, k, c) {
         for n in 0..15 {
             let (a, b) = (hash(n, k as i32, 503), hash(n, k as i32, 504));
             let (t, u) = (from + 20.0 + 215.0 * ((n % 5) as f64 + 0.6 * a as f64) / 5.0, side * (140.0 + 48.0 * (n / 5) as f32 + 18.0 * b));
-            if route::wet(t, u) {
+            if w.wet(t, u) {
                 continue;
             }
-            let (x, y) = land(t, u);
-            let at = road(t, 0.0, 0.0) + Vec3::new((x - aside(t)) as f32, y - height(t) as f32, 0.0);
+            let (x, y) = land(w, t, u);
+            let at = road(t, 0.0, 0.0) + Vec3::new((x - w.aside(t)) as f32, y - w.height(t) as f32, 0.0);
             let at = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(TAU * (0.25 * (n % 4) as f32 + 0.05 * a)));
             if n == 7 {
                 landmarks::church(things, at);
@@ -1018,6 +1096,10 @@ struct Looks {
     leaves: Handle<StandardMaterial>,
     far: Handle<StandardMaterial>,
     lamps: Handle<StandardMaterial>,
+    windows: Handle<StandardMaterial>,
+    /// The others' lights, by kind, and their looks.
+    beams: Vec<Handle<Mesh>>,
+    shine: Handle<StandardMaterial>,
     water: Handle<StandardMaterial>,
     rotor: Handle<Mesh>,
     cars: Vec<Handle<Mesh>>,
@@ -1056,6 +1138,15 @@ fn looks(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         grass: materials.add(StandardMaterial { base_color_texture: Some(images.add(scenery::grass_texture())), perceptual_roughness: 0.95, reflectance: 0.2, ..default() }),
         plain: materials.add(StandardMaterial { perceptual_roughness: 0.75, reflectance: 0.3, ..default() }),
         lamps: materials.add(StandardMaterial { unlit: true, ..default() }),
+        windows: materials.add(StandardMaterial { unlit: true, ..default() }),
+        beams: KINDS.map(|kind| meshes.add(headlights(kind))).to_vec(),
+        shine: materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(particles::spot_texture())),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            cull_mode: None,
+            ..default()
+        }),
         water: materials.add(StandardMaterial { base_color: Color::srgb(0.10, 0.20, 0.26), perceptual_roughness: 0.16, reflectance: 0.5, ..default() }),
         lacquer: materials.add(StandardMaterial { perceptual_roughness: 0.28, reflectance: 0.5, ..default() }),
         leaves,
@@ -1063,6 +1154,51 @@ fn looks(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         rotor: meshes.add(landmarks::rotor().mesh()),
         cars,
     });
+}
+
+/// Seen only when it is dark enough for lights.
+#[derive(Component)]
+struct ByNight;
+
+/// Lights go on as it gets dark, and off again.
+fn lights(weather: Res<Weather>, looks: Option<Res<Looks>>, mut materials: ResMut<Assets<StandardMaterial>>, mut all: Query<&mut Visibility, With<ByNight>>, mut last: Local<f32>) {
+    let Some(looks) = looks else { return };
+    let dark = weather.dark();
+    let on = if dark > 0.12 { Visibility::Inherited } else { Visibility::Hidden };
+    for mut seen in &mut all {
+        seen.set_if_neq(on);
+    }
+    if (dark - *last).abs() < 0.004 && !looks.is_added() {
+        return;
+    }
+    *last = dark;
+    // Nobody lights a lamp because it rains at noon; cars do.
+    let evening = 1.0 - weather.daylight();
+    for (look, bright) in [(&looks.windows, 0.10 + 0.75 * evening), (&looks.shine, dark * (1.0 - 0.45 * evening))] {
+        if let Some(mut m) = materials.get_mut(look) {
+            m.base_color = Color::linear_rgb(bright, bright, bright);
+        }
+    }
+}
+
+/// The glow of a car's lamps, and the light on the road before it: patches of
+/// light added to the picture, around its collider's middle.
+fn headlights(kind: Kind) -> Mesh {
+    let mut shape = Shape::default();
+    let size = kind.size();
+    let road = -size.y / 2.0 - CLEAR;
+    let (nose, high, wide) = (-size.z / 2.0 - 0.12, road + if kind == Kind::Truck { 0.85 } else { 0.70 }, size.x / 2.0 - 0.26);
+    let mut patch = |middle: Vec3, right: Vec3, up: Vec3, color: Vec3| shape.quad([middle - right - up, middle + right - up, middle + right + up, middle - right + up], color);
+    for side in [-1.0f32, 1.0] {
+        for (reach, color) in [(0.95, Vec3::new(0.55, 0.52, 0.46)), (0.26, Vec3::new(7.0, 6.6, 5.8))] {
+            patch(Vec3::new(side * wide, high, nose), Vec3::X * reach, Vec3::Y * reach, color);
+        }
+        for (reach, color) in [(0.55, Vec3::new(0.40, 0.015, 0.01)), (0.22, Vec3::new(3.0, 0.10, 0.05))] {
+            patch(Vec3::new(side * wide, high + 0.1, -nose), Vec3::X * reach, Vec3::Y * reach, color);
+        }
+    }
+    patch(Vec3::new(0.0, road + 0.07, nose - 15.0), Vec3::X * 3.4, Vec3::Z * 15.0, Vec3::new(0.115, 0.108, 0.092));
+    shape.mesh()
 }
 
 /// Meshes and looks, in the game; not there without a window.
@@ -1101,6 +1237,9 @@ fn lay(commands: &mut Commands, drawing: &mut Drawing, road: &Road, plan: Plan) 
                 commands.spawn((Mesh3d(meshes.add(shape.mesh())), MeshMaterial3d(look.clone()), ChildOf(solid)));
             }
         }
+        if !plan.windows.is_empty() {
+            commands.spawn((ByNight, Mesh3d(meshes.add(plan.windows.mesh())), MeshMaterial3d(looks.windows.clone()), NotShadowCaster, Visibility::Hidden, ChildOf(solid)));
+        }
         for (hub, turn) in plan.turbines {
             commands.spawn((Rotor(0.9), Mesh3d(looks.rotor.clone()), MeshMaterial3d(looks.plain.clone()), Transform::from_translation(hub).with_rotation(turn), ChildOf(solid)));
         }
@@ -1112,9 +1251,10 @@ fn lay(commands: &mut Commands, drawing: &mut Drawing, road: &Road, plan: Plan) 
 fn stream(mut commands: Commands, road: Option<ResMut<Road>>, mut drawing: Drawing, car: Single<(&Position, &Rotation), With<Player>>) {
     let Some(mut road) = road else { return };
     let road = &mut *road;
-    let (t, _) = locate(road.world(car.0.0));
+    let w = road.way;
+    let (t, _) = locate(w, road.world(car.0.0));
     let here = (t / PIECE).floor() as i64;
-    let ahead = (car.1.0 * Vec3::NEG_Z).dot(forward(t).as_vec3()) >= 0.0;
+    let ahead = (car.1.0 * Vec3::NEG_Z).dot(w.forward(t).as_vec3()) >= 0.0;
     let (low, high) = if ahead { (here - BEHIND, here + AHEAD) } else { (here - AHEAD, here + BEHIND) };
     // Two pieces' grace, so that turning round there doesn't churn.
     road.pieces.retain(|k, piece| {
@@ -1131,7 +1271,7 @@ fn stream(mut commands: Commands, road: Option<ResMut<Road>>, mut drawing: Drawi
         if !matches!(road.pieces.get(&k), Some(Piece::Here(_))) {
             let plan = match road.pieces.remove(&k) {
                 Some(Piece::Building(task)) => block_on(task),
-                _ => plan(k),
+                _ => plan(w, k),
             };
             let all = lay(&mut commands, &mut drawing, road, plan);
             road.pieces.insert(k, Piece::Here(all));
@@ -1155,7 +1295,7 @@ fn stream(mut commands: Commands, road: Option<ResMut<Road>>, mut drawing: Drawi
             }
             None if busy < 3 => {
                 busy += 1;
-                road.pieces.insert(k, Piece::Building(AsyncComputeTaskPool::get().spawn(async move { plan(k) })));
+                road.pieces.insert(k, Piece::Building(AsyncComputeTaskPool::get().spawn(async move { plan(w, k) })));
             }
             None => {}
         }
@@ -1368,18 +1508,21 @@ impl Plugin for AutobahnPlugin {
             )
             .add_systems(FixedPostUpdate, recentre.before(PhysicsSystems::First))
             .add_systems(PostUpdate, stream.before(TransformSystems::Propagate))
-            .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again, dry_inside).run_if(resource_exists::<Mood>).before(TransformSystems::Propagate).after(stream))
+            .add_systems(PostUpdate, (surroundings.run_if(resource_exists::<Road>), light_again, dry_inside, lights).run_if(resource_exists::<Weather>).before(TransformSystems::Propagate).after(stream))
             .add_systems(Update, notes.run_if(resource_exists::<Road>.and_then(resource_exists::<Game>)));
     }
 }
 
-/// A new road from where the menu says. `RACING_KM=94` starts there.
+/// A new road from where the menu says. `RACING_KM=94` starts at that km.
 fn open(mut commands: Commands, game: Option<Res<Game>>, tempomat: Option<ResMut<Tempomat>>) {
     let set = std::env::var("RACING_KM").ok().and_then(|k| k.trim().parse().ok());
+    // `RACING_WAY=a2` goes there.
+    let chosen = std::env::var("RACING_WAY").ok().map(|key| route::named(&key));
+    let w = &route::ways()[chosen.unwrap_or(game.as_ref().map_or(0, |g| g.road))];
     let km = set.unwrap_or(game.map_or(0.0, |g| g.autobahn_from()));
-    // From the southern end the way leads north.
-    let way = if km >= route::length() { -1.0 } else { 1.0 };
-    commands.insert_resource(Road::from_km(km, way));
+    // From the far end the way leads back.
+    let way = if km >= w.length() { -1.0 } else { 1.0 };
+    commands.insert_resource(Road::from_km(w, km, way));
     commands.insert_resource(Trip { way, ..default() });
     // It doesn't drive off by itself.
     if let Some(mut tempomat) = tempomat {
@@ -1395,62 +1538,65 @@ const HORIZON: f32 = 4700.0;
 #[derive(Component)]
 struct Alps;
 
-fn raise_alps(mut commands: Commands, mood: Res<Mood>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let tint = match *mood {
-        Mood::Afternoon => Color::WHITE,
-        Mood::Sunset => Color::srgb(1.0, 0.72, 0.62),
-        Mood::Rain => Color::srgb(0.70, 0.72, 0.74),
-    };
-    let look = materials.add(StandardMaterial { base_color: tint, unlit: true, fog_enabled: false, cull_mode: None, ..default() });
+fn raise_alps(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    // See-through in the haze, and drawn before anything else that is.
+    let look = materials.add(StandardMaterial { unlit: true, fog_enabled: false, cull_mode: None, alpha_mode: AlphaMode::Blend, depth_bias: -5000.0, ..default() });
     commands.spawn((Name::new("Alps"), Alps, Stays, Mesh3d(meshes.add(sights::alps(HORIZON, srgb(0.62, 0.71, 0.82)).mesh())), MeshMaterial3d(look), NotShadowCaster, bevy::camera::visibility::NoFrustumCulling, Transform::default(), Visibility::Hidden));
 }
 
-/// The Alps go along with the eye and grow with every kilometre south; in a
-/// tunnel the sky's light goes out.
+/// How near the Alps are, 0 to 1: they begin further south in the west.
+fn alps_near((east, north): (f32, f32)) -> f32 {
+    let edge = 47.56 - 0.27 * (10.2 - east).max(0.0);
+    1.0 - smoothstep(0.38, 0.95, north - edge)
+}
+
+/// The Alps go along with the eye, in the south, and grow with every
+/// kilometre nearer; in a tunnel the sky's light goes out.
 fn surroundings(
     road: Res<Road>,
     trip: Res<Trip>,
-    mood: Res<Mood>,
-    camera: Single<(&Transform, &mut EnvironmentMapLight), (With<Camera3d>, Without<Alps>)>,
-    mut alps: Query<(&mut Transform, &mut Visibility), With<Alps>>,
-    mut bright: Local<Option<f32>>,
+    weather: Res<Weather>,
+    mut shelter: ResMut<Shelter>,
+    eye: Single<&Transform, (With<Camera3d>, Without<Alps>)>,
+    mut alps: Query<(&mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), With<Alps>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let (eye, mut sky) = camera.into_inner();
-    let (t, _) = locate(road.world(eye.translation));
-    let full = *bright.get_or_insert(sky.intensity);
-    let inside = route::tunnels()
-        .iter()
-        .map(|(tunnel, middle)| tunnel.long as f64 * PIECE / 2.0 - (t - middle).abs())
-        .fold(f64::MIN, f64::max) as f32;
-    // Its lamps are the same on a grey day, when the sky gives less.
-    let gone = if *mood == Mood::Rain { 0.15 } else { 0.52 };
-    let light = full * (1.0 - gone * smoothstep(-6.0, 45.0, inside));
-    if (sky.intensity - light).abs() > 0.5 {
-        sky.intensity = light;
-    }
-    let near = smoothstep(178.0, 202.0, trip.was.unwrap_or(0.0) as f32 / 1000.0);
-    for (mut at, mut seen) in &mut alps {
-        seen.set_if_neq(if near > 0.0 && *mood != Mood::Rain { Visibility::Visible } else { Visibility::Hidden });
-        at.translation = eye.translation.with_y(eye.translation.y.min(20.0) - 30.0);
+    let w = road.way;
+    let (t, _) = locate(w, road.world(eye.translation));
+    let inside = w.tunnels.iter().map(|tunnel| tunnel.long as f64 * PIECE / 2.0 - (t - tunnel.middle).abs()).fold(f64::MIN, f64::max) as f32;
+    shelter.0 = smoothstep(-6.0, 45.0, inside);
+    let near = alps_near(w.globe(trip.was.unwrap_or(0.0) / 1000.0));
+    let seen = near * smoothstep(1500.0, 3400.0, sky::sight(&weather));
+    for (mut at, mut shown, look) in &mut alps {
+        shown.set_if_neq(if seen > 0.01 { Visibility::Visible } else { Visibility::Hidden });
+        if seen <= 0.01 {
+            continue;
+        }
+        let level = w.level(t) as f32;
+        at.translation = eye.translation.with_y(level + (eye.translation.y - level).min(20.0) - 30.0);
         at.scale = Vec3::new(1.0, 0.25 + 0.75 * near, 1.0);
-    }
-}
-
-/// Out of the tunnel at the latest when leaving the autobahn.
-fn light_again(road: Option<Res<Road>>, mut camera: Query<&mut EnvironmentMapLight, With<Camera3d>>, mut bright: Local<Option<f32>>) {
-    for mut sky in &mut camera {
-        let full = *bright.get_or_insert(sky.intensity);
-        if road.is_none() && sky.intensity != full {
-            sky.intensity = full;
+        at.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, w.compass() * Vec3::Z);
+        let color = sky::far_light(&weather).with_alpha(smoothstep(0.0, 0.25, seen));
+        if materials.get(&look.0).is_some_and(|m| m.base_color != color)
+            && let Some(mut m) = materials.get_mut(&look.0)
+        {
+            m.base_color = color;
         }
     }
 }
 
+/// Out of the tunnel at the latest when leaving the autobahn.
+fn light_again(road: Option<Res<Road>>, mut shelter: ResMut<Shelter>) {
+    if road.is_none() && shelter.0 != 0.0 {
+        shelter.0 = 0.0;
+    }
+}
+
 /// In a tunnel the road is dry, and holds as well as on any fine day.
-fn dry_inside(road: Option<Res<Road>>, mood: Res<Mood>, grip: Option<ResMut<RoadGrip>>, car: Option<Single<&Position, With<Player>>>) {
+fn dry_inside(road: Option<Res<Road>>, weather: Res<Weather>, grip: Option<ResMut<RoadGrip>>, car: Option<Single<&Position, With<Player>>>) {
     let (Some(mut grip), Some(car)) = (grip, car) else { return };
     let inside = road.and_then(|r| r.roof(car.0)).is_some_and(|r| r.covers(car.0));
-    let holds = if inside { 1.0 } else { mood.grip() };
+    let holds = if inside { 1.0 } else { weather.grip() };
     if grip.0 != holds {
         grip.0 = holds;
     }
@@ -1460,34 +1606,37 @@ fn dry_inside(road: Option<Res<Road>>, mood: Res<Mood>, grip: Option<ResMut<Road
 #[derive(Component)]
 struct Here;
 
-fn notes(trip: Res<Trip>, tempomat: Res<Tempomat>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut here: Query<&mut Transform, With<Here>>) {
+fn notes(road: Res<Road>, trip: Res<Trip>, tempomat: Res<Tempomat>, weather: Res<Weather>, mut notes: ResMut<Notes>, mut game: ResMut<Game>, mut here: Query<&mut Transform, With<Here>>) {
     if game.mode != Mode::Autobahn {
         return;
     }
     let Some(km) = trip.was.map(|s| s / 1000.0) else { return };
+    let w = road.way;
     for mut dot in &mut here {
-        let at = route::on_map(km);
+        let at = w.on_map(km);
         dot.translation = Vec3::new(at.x, 0.0, at.y);
     }
     // To be gone on from another day; whole kilometres, not to write a file
     // all the time.
     if trip.driven > 1000.0 && game.left_at != km.floor() {
         game.left_at = km.floor();
+        game.left_on = w.key.clone();
     }
     let clock = |s: f32| format!("{}:{:02}:{:02}", s as i32 / 3600, s as i32 / 60 % 60, s as i32 % 60);
-    let ends = route::stops();
-    let (goal, left) = if trip.way > 0.0 { (ends[ends.len() - 1].name, route::length() - km) } else { (ends[0].name, km) };
+    let ends = w.stops();
+    let (goal, left) = if trip.way > 0.0 { (&ends[ends.len() - 1].name, w.length() - km) } else { (&ends[0].name, km) };
     let mut lines = vec![if trip.arrived { format!("{goal}, after {}", clock(trip.time)) } else { format!("{goal}  {:.*} km", (left < 10.0) as usize, left.max(0.0)) }];
-    if let Some(city) = route::next(km, trip.way).first().filter(|c| c.name != goal) {
+    if let Some(city) = w.next(km, trip.way).first().filter(|c| c.name != *goal) {
         lines.push(format!("{}  {:.1} km", city.name, (city.km - km).abs()));
     }
-    lines.push(country::REGIONS[country::region(km)].name.into());
+    lines.push(format!("{}  {}", w.road(km), country::REGIONS[w.region(km)].name));
+    lines.push(weather.words());
     lines.extend([
         format!("driven  {:.1} km   {}", trip.driven / 1000.0, clock(trip.time)),
         format!("average {:.0}, top {:.0} km/h", trip.driven as f32 / trip.time.max(1.0) * 3.6, trip.fastest * 3.6),
         format!("overtaken {}, close {}", trip.passed, trip.close),
     ]);
-    if let Some(limit) = route::limit(km) {
+    if let Some(limit) = w.limit(km) {
         lines.push(format!("limit {limit}"));
     }
     if tempomat.on {
@@ -1511,10 +1660,12 @@ fn populate(
     others: Query<(Entity, &Traffic)>,
     mut started: Local<bool>,
 ) {
-    let (t, u) = locate(road.world(player.0.0));
-    let facing = if (player.1.0 * Vec3::NEG_Z).dot(forward(t).as_vec3()) >= 0.0 { 1.0f64 } else { -1.0 };
+    let w = road.way;
+    let (t, u) = locate(w, road.world(player.0.0));
+    let facing = if (player.1.0 * Vec3::NEG_Z).dot(w.forward(t).as_vec3()) >= 0.0 { 1.0f64 } else { -1.0 };
     let speed = player.2.speed.max(0.0);
-    let mut taken: Vec<(f64, usize, f32)> = Vec::new();
+    // Who changes lanes takes up both.
+    let mut taken: Vec<(f64, [f32; 2], f32)> = Vec::new();
     let mut count = [0usize; 2];
     for (entity, other) in &others {
         let off = (other.t - t) * facing;
@@ -1523,14 +1674,14 @@ fn populate(
             continue;
         }
         count[(other.way as f64 != facing) as usize] += 1;
-        taken.push((other.t, other.lane, other.way));
+        taken.push((other.t, [other.u, LANES[other.lane]], other.way));
     }
     // At the very start they are spread out already.
     let fresh = others.is_empty();
     *started = !fresh;
     // More of them round the cities, fewer in the heath.
-    let km = route::along(t) / 1000.0;
-    let busy = 0.75 + 0.6 * country(km + 0.8 * facing).town;
+    let km = w.along(t) / 1000.0;
+    let busy = 0.75 + 0.6 * country(w, km + 0.8 * facing).town;
     for (against, most) in [(false, WITH), (true, AGAINST)] {
         let most = (most as f32 * busy) as usize;
         let way = if against { -facing } else { facing } as f32;
@@ -1559,10 +1710,10 @@ fn populate(
             };
             let at = t + off as f64 * facing;
             // The player stands on the shoulder, or not.
-            if taken.iter().any(|(o, l, w)| *l == lane && *w == way && (o - at).abs() < 45.0) || (off.abs() < 60.0 && u.abs() < EDGE) {
+            if taken.iter().any(|(o, us, w)| us.iter().any(|u| (u - LANES[lane]).abs() < 2.6) && *w == way && (o - at).abs() < 45.0) || (off.abs() < 60.0 && u.abs() < EDGE) {
                 continue;
             }
-            taken.push((at, lane, way));
+            taken.push((at, [LANES[lane]; 2], way));
             let size = kind.size();
             let pose = traffic_pose(&road, at, way, LANES[lane], size.y);
             let mut car = commands.spawn((
@@ -1581,7 +1732,8 @@ fn populate(
                 // Vans are often white, trucks any colour.
                 let color = if kind == Kind::Van && trip.random() < 0.6 { 5 } else { (trip.random() * (COLORS.len() as f32 - 0.01)) as usize };
                 let k = KINDS.iter().position(|k| *k == kind).unwrap();
-                car.insert((Mesh3d(looks.cars[k * COLORS.len() + color].clone()), MeshMaterial3d(looks.lacquer.clone())));
+                car.insert((Mesh3d(looks.cars[k * COLORS.len() + color].clone()), MeshMaterial3d(looks.lacquer.clone()), Visibility::default()));
+                car.with_child((ByNight, Mesh3d(looks.beams[k].clone()), MeshMaterial3d(looks.shine.clone()), NotShadowCaster, Visibility::Hidden));
             }
         }
     }
@@ -1589,10 +1741,11 @@ fn populate(
 
 /// Where a car stands: along the road, right of the middle seen its way.
 fn traffic_pose(road: &Road, t: f64, way: f32, u: f32, high: f32) -> Transform {
-    let at = road.local(on_road(t, u * way)) + Vec3::Y * (high / 2.0 + CLEAR);
+    let w = road.way;
+    let at = road.local(on_road(w, t, u * way)) + Vec3::Y * (high / 2.0 + CLEAR);
     // Pitched as the road climbs.
-    let climb = ((height(t + 2.0) - height(t - 2.0)) / 4.0) as f32 * way;
-    let ahead = (forward(t).as_vec3() * way + Vec3::Y * climb).normalize();
+    let climb = ((w.height(t + 2.0) - w.height(t - 2.0)) / 4.0) as f32 * way;
+    let ahead = (w.forward(t).as_vec3() * way + Vec3::Y * climb).normalize();
     Transform::from_translation(at).looking_to(ahead, Vec3::Y)
 }
 
@@ -1600,7 +1753,7 @@ fn traffic_pose(road: &Road, t: f64, way: f32, u: f32, high: f32) -> Transform {
 /// goes back to the right, and lets the player by.
 fn traffic(
     time: Res<Time>,
-    road: Res<Road>,
+    (road, weather): (Res<Road>, Option<Res<Weather>>),
     mut trip: ResMut<Trip>,
     mut banner: Option<ResMut<Banner>>,
     mut player: Single<(&Position, &LinearVelocity, &mut CarState), (With<Player>, Without<Traffic>)>,
@@ -1611,22 +1764,23 @@ fn traffic(
     if dt <= 0.0 {
         return;
     }
-    let (my_t, my_u) = locate(road.world(player.0.0));
-    let my_speed = player.1.0.dot(forward(my_t).as_vec3());
+    let w = road.way;
+    let (my_t, my_u) = locate(w, road.world(player.0.0));
+    let my_speed = player.1.0.dot(w.forward(my_t).as_vec3());
     if trip.driven > 1.0 && !trip.arrived {
         trip.time += dt;
     }
     if my_speed.abs() > 3.0 {
         trip.way = my_speed.signum();
     }
-    let now = route::along(my_t);
+    let now = w.along(my_t);
     if let (Some(was), Some(banner)) = (trip.was, &mut banner) {
-        let (before, land) = (country::region(was / 1000.0), country::region(now / 1000.0));
+        let (before, land) = (w.region(was / 1000.0), w.region(now / 1000.0));
         if before != land {
             banner.say(country::REGIONS[land].name, Color::srgb(0.95, 0.80, 0.55), 3.0);
         }
-        for (km, whose) in route::CAMERAS {
-            let limit = route::limit(km).unwrap_or(999);
+        for (km, whose) in w.cameras.iter().copied() {
+            let limit = w.limit(km).unwrap_or(999);
             // They take 3 % off.
             let over = my_speed.abs() * 3.6 * 0.97 - limit as f32;
             if whose == trip.way && (was - km * 1000.0) * (now - km * 1000.0) < 0.0 && over > 10.0 {
@@ -1636,13 +1790,13 @@ fn traffic(
             }
         }
         let passed = |km: f64| (was - km * 1000.0) * (now - km * 1000.0) < 0.0;
-        if let Some(city) = route::stops().iter().find(|s| passed(s.km)) {
-            let end = if trip.way > 0.0 { route::length() } else { 0.0 };
+        if let Some(city) = w.stops().iter().find(|s| passed(s.km)) {
+            let end = if trip.way > 0.0 { w.length() } else { 0.0 };
             if city.km == end && trip.driven > 20_000.0 && !trip.arrived {
                 trip.arrived = true;
                 banner.say(format!("{} REACHED", city.name), Color::srgb(1.0, 0.85, 0.3), 8.0);
             } else {
-                banner.say(city.name, Color::WHITE, 3.0);
+                banner.say(&city.name, Color::WHITE, 3.0);
             }
         }
     }
@@ -1684,10 +1838,10 @@ fn traffic(
             }
         }
         if car.wrecked {
-            let (t, u) = locate(road.world(pos.0));
+            let (t, u) = locate(w, road.world(pos.0));
             car.t = t;
             car.u = u * car.way;
-            car.speed = velocity.0.dot(forward(t).as_vec3()) * car.way;
+            car.speed = velocity.0.dot(w.forward(t).as_vec3()) * car.way;
         }
         let half = car.kind.size().z / 2.0;
         seen.push(Seen { entity: Some(entity), t: car.t, u: car.u * car.way, to: if car.wrecked { car.u } else { LANES[car.lane] } * car.way, speed: car.speed * car.way, half });
@@ -1701,7 +1855,9 @@ fn traffic(
     let state = &mut player.2;
     state.draft += (draft - state.draft) * 0.03;
 
-    let limit = |t: f64| route::limit(route::along(t) / 1000.0);
+    // In heavy rain and in fog they go slower.
+    let care = weather.map_or(1.0, |w| w.care());
+    let limit = |t: f64| w.limit(w.along(t) / 1000.0);
     for (n, (entity, mut car, pos, mut rotation, mut velocity, mut spin, _)) in others.iter_mut().enumerate() {
         // Passed, and how closely?
         let ahead = (car.t - my_t) as f32 * my_speed.signum() > 0.0;
@@ -1741,7 +1897,8 @@ fn traffic(
         };
         let free = |u: f32, before: f32| {
             let (front, rear) = around(u);
-            front.0 > before && rear.0 > 7.0 + 2.2 * (rear.1 - car.speed).max(0.0)
+            // More, where one would have to brake hard for the next.
+            front.0 > before + (car.speed - front.1).max(0.0).powi(2) / 10.0 && rear.0 > 7.0 + 2.2 * (rear.1 - car.speed).max(0.0)
         };
         // Whatever is ahead where it is and where it is going.
         let (mut front, rear) = around(car.u);
@@ -1775,12 +1932,12 @@ fn traffic(
         let wish = match limit(car.t) {
             Some(most) => car.wish.min(most as f32 / 3.6 * (0.95 + 0.0045 * car.wish)),
             None => car.wish,
-        };
+        } * care;
         let free_road = 1.0 - (car.speed / wish).powi(4).min(3.0);
         let push = 1.8 * (free_road - (want / front.0.max(1.0)).powi(2));
         car.speed = (car.speed + push.clamp(-9.0, 1.8) * dt).max(0.0);
         // On the slanted road, `t` goes a little slower than the car.
-        let pace = 1.0 / (1.0 + slant(car.t).powi(2)).sqrt();
+        let pace = 1.0 / (1.0 + w.slant(car.t).powi(2)).sqrt();
         car.t += car.speed as f64 * dt as f64 * car.way as f64 * pace;
         let to = traffic_pose(&road, car.t, car.way, car.u, car.kind.size().y);
         let mut v = (to.translation - pos.0) / dt;
@@ -1799,7 +1956,7 @@ fn traffic(
 fn back_on_road(road: Res<Road>, mut cars: Query<(&CarInput, &mut Position, &mut Rotation), With<Player>>) {
     for (input, mut pos, mut rot) in &mut cars {
         if input.reset {
-            let (t, u) = locate(road.world(pos.0));
+            let (t, u) = locate(road.way, road.world(pos.0));
             let way = if u < 0.0 { -1.0 } else { 1.0 };
             let to = pose(&road, t, way * SHOULDER, way);
             // The reset itself lifts it by 1.5 m.
@@ -1813,10 +1970,11 @@ fn bot(bot: Option<Res<Bot>>, road: Res<Road>, others: Query<&Traffic>, mut lane
     if !bot.is_some_and(|b| b.0) {
         return;
     }
+    let w = road.way;
     for (spec, state, pos, rot, mut input) in &mut cars {
-        let (t, u) = locate(road.world(pos.0));
+        let (t, u) = locate(w, road.world(pos.0));
         let speed = state.speed.max(0.0);
-        let way = if (rot.0 * Vec3::NEG_Z).dot(forward(t).as_vec3()) < 0.0 { -1.0f32 } else { 1.0 };
+        let way = if (rot.0 * Vec3::NEG_Z).dot(w.forward(t).as_vec3()) < 0.0 { -1.0f32 } else { 1.0 };
         let u = u * way;
         let mine = *lane;
         // Free road ahead in a lane, and how fast it ends; nobody beside.
@@ -1845,7 +2003,7 @@ fn bot(bot: Option<Res<Bot>>, road: Res<Road>, others: Query<&Traffic>, mut lane
         let (gap, theirs) = look(*lane);
         let most = if gap < 390.0 { (theirs.max(0.0).powi(2) + 2.0 * 7.0 * (gap - 12.0).max(0.0)).sqrt() } else { 90.0 };
         let ahead = t + way as f64 * (12.0 + 0.75 * speed as f64);
-        let target = road.local(on_road(ahead, way * LANES[*lane]));
+        let target = road.local(on_road(w, ahead, way * LANES[*lane]));
         let error = most - speed;
         let reset = input.reset;
         *input = CarInput {
@@ -1863,6 +2021,14 @@ fn bot(bot: Option<Res<Bot>>, road: Res<Road>, others: Query<&Traffic>, mut lane
 mod tests {
     use super::*;
     use crate::{car::{PHYSICS_HZ, car_bundle}, circuit::LapTimer};
+
+    fn first() -> &'static Way {
+        &route::ways()[0]
+    }
+
+    fn by_key(key: &str) -> &'static Way {
+        &route::ways()[route::named(key)]
+    }
 
     fn app(bot: bool) -> (App, Entity) {
         app_from(bot, Road::default())
@@ -1883,8 +2049,9 @@ mod tests {
 
     #[test]
     fn places_are_found_again() {
+        let w = first();
         for (t, u) in [(0.0, 3.0), (12_345.6, -12.0), (-90_000.0, 16.0), (4_000_000.0, 7.0)] {
-            let (back, right) = locate(on_road(t, u));
+            let (back, right) = locate(w, on_road(w, t, u));
             assert!((back - t).abs() < 0.05 && (right - u).abs() < 0.02, "{t}, {u} became {back}, {right}");
         }
     }
@@ -1892,8 +2059,9 @@ mod tests {
     /// Pieces meet without a gap or a step, wherever along the road.
     #[test]
     fn pieces_fit_together() {
-        for k in [-7i64, 0, 9_999] {
-            let (a, b) = (plan(k), plan(k + 1));
+        let start = |key: &str| (by_key(key).first / PIECE) as i64;
+        for (w, k) in [(first(), -7i64), (first(), 0), (first(), 9_999), (by_key("a8"), start("a8") + 40), (by_key("a96"), start("a96") + 97)] {
+            let (a, b) = (plan(w, k), plan(w, k + 1));
             let last = |s: &Shape, a: DVec3| s.positions.iter().map(|p| Vec3::from_array(*p).as_dvec3() + a).collect::<Vec<_>>();
             for (one, two) in [(last(&a.asphalt, a.anchor), last(&b.asphalt, b.anchor)), (last(&a.land, a.anchor), last(&b.land, b.anchor))] {
                 let seam = -(k + 1) as f64 * PIECE;
@@ -1909,6 +2077,7 @@ mod tests {
     /// notice them.
     #[test]
     fn the_world_moves_and_nobody_notices() {
+        let w = first();
         let (mut app, car) = app(true);
         let mut before: Option<(Vec3, f32, bool)> = None;
         let (mut moves, mut origin) = (0, app.world().resource::<Road>().origin);
@@ -1920,8 +2089,8 @@ mod tests {
             let v = world.get::<LinearVelocity>(car).unwrap().0;
             let grounded = state.wheels.iter().filter(|w| w.grounded).count() >= 2;
             let y = world.get::<Position>(car).unwrap().0.y;
-            let (t, u) = locate(world.resource::<Road>().world(world.get::<Position>(car).unwrap().0));
-            assert!((y as f64 - height(t)).abs() < 2.5, "step {step}: {y} m up, the road is at {}", height(t));
+            let (t, u) = locate(w, world.resource::<Road>().world(world.get::<Position>(car).unwrap().0));
+            assert!((y as f64 - w.height(t)).abs() < 2.5, "step {step}: {y} m up, the road is at {}", w.height(t));
             assert!(u.abs() < RAIL, "step {step}: off the road at {u}");
             if at != origin {
                 moves += 1;
@@ -1936,7 +2105,7 @@ mod tests {
         println!("{:.1} km, {} moves, top {:.0} km/h, passed {}, close {}", trip.driven / 1000.0, moves, trip.fastest * 3.6, trip.passed, trip.close);
         assert!(moves >= 2 && trip.driven > 5000.0 && trip.passed > 5);
         // The boards beside the road and the trip agree.
-        let boards = trip.was.unwrap() - route::along(0.0);
+        let boards = trip.was.unwrap() - w.along(0.0);
         assert!((trip.driven - boards).abs() < 20.0, "{} m driven, {boards} m by the boards", trip.driven);
     }
 
@@ -1944,7 +2113,8 @@ mod tests {
     /// the sign on: over the free road into Hamburg and the tunnel's cutting.
     #[test]
     fn the_tempomat_keeps_the_speed() {
-        let (mut app, car) = app_from(false, Road::from_km(26.0, 1.0));
+        let w = first();
+        let (mut app, car) = app_from(false, Road::from_km(first(), 26.0, 1.0));
         *app.world_mut().resource_mut::<Tempomat>() = Tempomat { on: true, kmh: 160, resting: false };
         let (mut held, mut limited) = (0, 0);
         for step in 0..(75.0 * PHYSICS_HZ) as usize {
@@ -1952,16 +2122,16 @@ mod tests {
             let world = app.world();
             let (pos, rot) = (world.get::<Position>(car).unwrap().0, world.get::<Rotation>(car).unwrap().0);
             let speed = world.get::<CarState>(car).unwrap().speed * 3.6;
-            let (t, _) = locate(world.resource::<Road>().world(pos));
-            let km = route::along(t) / 1000.0;
-            let most = route::limit(km).unwrap_or(160).min(160) as f32;
+            let (t, _) = locate(w, world.resource::<Road>().world(pos));
+            let km = w.along(t) / 1000.0;
+            let most = w.limit(km).unwrap_or(160).min(160) as f32;
             assert!(speed < most + 3.0, "{speed} km/h at km {km}, {most} allowed");
             if step > 25 * PHYSICS_HZ as usize {
                 held += (speed > 157.0) as usize;
                 limited += (km > 28.0 && speed > 117.0) as usize;
             }
             // Somebody steers, down the empty hard shoulder.
-            let target = world.resource::<Road>().local(on_road(t + 12.0 + 0.2 * speed as f64, SHOULDER));
+            let target = world.resource::<Road>().local(on_road(w, t + 12.0 + 0.2 * speed as f64, SHOULDER));
             let steer = steer_to(&CarSpec::default(), speed / 3.6, pos, rot, target);
             app.world_mut().get_mut::<CarInput>(car).unwrap().steer = steer;
         }
@@ -1971,50 +2141,71 @@ mod tests {
         assert!(held > 8 * PHYSICS_HZ as usize && limited > 10 * PHYSICS_HZ as usize);
     }
 
-    /// All the way: nothing sticks out of the road, and no climb a truck
-    /// could not do.
+    /// All the ways, from end to end: nothing sticks out of the road, and no
+    /// climb a truck could not do.
     #[test]
     fn the_whole_way_is_sound() {
-        let end = route::at(route::length() * 1000.0 + 5000.0);
-        let mut t = -5000.0;
-        while t < end {
-            let climb = (height(t + 8.0) - height(t - 8.0)) / 16.0;
-            assert!(climb.abs() < 0.085, "a climb of {climb} at km {}", route::along(t) / 1000.0);
-            let radius = 1.0 / ((slant(t + 8.0) - slant(t - 8.0)) / 16.0).abs();
-            assert!(radius > 700.0, "a bend of {radius} m at km {}", route::along(t) / 1000.0);
-            for u in [-24.0, -16.0, -9.0, 0.0, 9.0, 16.0, 24.0] {
-                let rise = ground(t, u, false).1 as f64 - on_road(t, u).y;
-                assert!(rise < -0.1 || u.abs() > 20.0, "land {rise} over the road at km {}, {u}", route::along(t) / 1000.0);
-                if route::underground((t / PIECE).floor() as i64) {
-                    let roof = ground(t, u, true).1 as f64 - on_road(t, u).y;
-                    assert!(roof > 8.0, "the tunnel's roof is {roof} m up at km {}, {u}", route::along(t) / 1000.0);
+        let sound = |w: &Way| {
+            let mut wrong: Vec<String> = Vec::new();
+            let end = w.at(w.length() * 1000.0 + 5000.0);
+            let mut t = w.first - 5000.0;
+            while t < end {
+                let mut check = |ok: bool, what: String| if !ok { wrong.push(format!("{} km {:.2}: {what}", w.name, w.along(t) / 1000.0)) };
+                let climb = (w.height(t + 8.0) - w.height(t - 8.0)) / 16.0;
+                check(climb.abs() < 0.085, format!("a climb of {climb:.3}"));
+                let radius = 1.0 / ((w.slant(t + 8.0) - w.slant(t - 8.0)) / 16.0).abs();
+                check(radius > 700.0, format!("a bend of {radius:.0} m"));
+                for u in [-24.0f32, -16.0, -9.0, 0.0, 9.0, 16.0, 24.0] {
+                    // The land's rows lie across the world, the road's across the road.
+                    let same = t + u as f64 * w.slant(t) / (1.0 + w.slant(t).powi(2)).sqrt();
+                    let rise = ground(w, t, u, false).1 as f64 - w.height(same);
+                    check(rise < -0.1 || u.abs() > 20.0, format!("land {rise:.2} over the road at {u}"));
+                    if w.underground((t / PIECE).floor() as i64) {
+                        let roof = ground(w, t, u, true).1 as f64 - w.height(same);
+                        check(roof > 8.0, format!("the tunnel's roof is {roof:.1} m up at {u}"));
+                    }
                 }
+                t += 16.0;
             }
-            t += 16.0;
+            wrong
+        };
+        let wrong: Vec<String> = std::thread::scope(|scope| {
+            let all: Vec<_> = route::ways().iter().map(|w| scope.spawn(move || sound(w))).collect();
+            all.into_iter().flat_map(|one| one.join().unwrap()).collect()
+        });
+        for what in wrong.iter().step_by(1 + wrong.len() / 60) {
+            println!("{what}");
         }
+        assert!(wrong.is_empty(), "{} places are wrong", wrong.len());
     }
 
     /// Over the bridges and through the tunnels.
     #[test]
     fn the_sights_can_be_driven_past() {
-        for (km, way) in [(13.0, 1.0f32), (33.0, 1.0), (167.7, -1.0), (196.3, 1.0), (200.0, 1.0)] {
-            let (mut app, car) = app_from(true, Road::from_km(km, way));
+        let old = [(13.0, 1.0f32), (33.0, 1.0), (167.7, -1.0), (196.3, 1.0), (200.0, 1.0)].map(|(km, way)| (first(), km, way));
+        // The first bridge or tunnel of some of the others.
+        let new = ["a8", "a45", "a3", "a96", "a20"].map(by_key).map(|w| {
+            let t = w.tunnels.first().map(|t| t.middle).unwrap_or_else(|| w.bridges[0].middle);
+            (w, w.along(t) / 1000.0 - 0.45, 1.0f32)
+        });
+        for (w, km, way) in old.into_iter().chain(new) {
+            let (mut app, car) = app_from(true, Road::from_km(w, km, way));
             for _ in 0..(22.0 * PHYSICS_HZ) as usize {
                 app.update();
             }
             let world = app.world();
-            let (t, u) = locate(world.resource::<Road>().world(world.get::<Position>(car).unwrap().0));
-            let gone = (route::along(t) / 1000.0 - km) * way as f64;
-            let over = world.get::<Position>(car).unwrap().0.y as f64 - height(t);
-            assert!(gone > 0.7 && u.abs() < RAIL && over.abs() < 1.5, "from km {km}: {gone} km further, {u} m aside, {over} m up");
+            let (t, u) = locate(w, world.resource::<Road>().world(world.get::<Position>(car).unwrap().0));
+            let gone = (w.along(t) / 1000.0 - km) * way as f64;
+            let over = world.get::<Position>(car).unwrap().0.y as f64 - w.height(t);
+            assert!(gone > 0.7 && u.abs() < RAIL && over.abs() < 1.5, "{} from km {km}: {gone} km further, {u} m aside, {over} m up", w.name);
         }
     }
 
     /// Without the player's doing nobody crashes, in the plain or in the hills.
     #[test]
     fn traffic_flows() {
-        for km in [0.0, 93.0] {
-        let (mut app, _) = app_from(false, Road::from_km(km, 1.0));
+        for (w, km) in [(first(), 0.0), (first(), 93.0), (by_key("a2"), 12.0), (by_key("a3"), 14.0), (by_key("a9"), 96.0)] {
+        let (mut app, _) = app_from(false, Road::from_km(w, km, 1.0));
         for _ in 0..(60.0 * PHYSICS_HZ) as usize {
             app.update();
         }
@@ -2024,15 +2215,16 @@ mod tests {
             wrecks += car.wrecked as i32;
             slow += (car.speed < 15.0) as i32;
         }
-        assert!(all > 25 && wrecks == 0 && slow <= 2, "km {km}: {all} cars, {wrecks} wrecked, {slow} slow");
+        assert!(all > 25 && wrecks == 0 && slow <= 2, "{} km {km}: {all} cars, {wrecks} wrecked, {slow} slow", w.name);
         }
     }
 
     #[test]
     fn what_a_piece_costs() {
+        let w = first();
         let from = std::time::Instant::now();
         for k in 0..12 {
-            std::hint::black_box(plan(k));
+            std::hint::black_box(plan(w, k));
         }
         println!("a piece takes {:.1} ms to work out", from.elapsed().as_secs_f32() * 1000.0 / 12.0);
     }

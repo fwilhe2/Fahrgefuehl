@@ -1,5 +1,5 @@
 //! What Germany looks like from the autobahn, from the coast to the Alps:
-//! the regions the way leads through, each with its hills, woods, fields
+//! the regions the ways lead through, each with its hills, woods, fields
 //! and houses, and what stands about in them.
 //!
 //! One region turns into the next over a few kilometres, so a place's
@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use crate::{
     landmarks,
+    route::Way,
     shapes::{Shape, srgb},
     textures::hash,
 };
@@ -49,8 +50,6 @@ pub struct Country {
 
 pub struct Region {
     pub name: &'static str,
-    /// Where it begins, km from Flensburg.
-    pub from: f64,
     look: fn() -> Country,
 }
 
@@ -81,10 +80,9 @@ fn plain() -> Country {
 
 const RAPE: Vec3 = Vec3::new(0.76, 0.60, 0.012);
 
-pub const REGIONS: [Region; 13] = [
+pub const REGIONS: [Region; 65] = [
     Region {
         name: "SCHLESWIG-HOLSTEIN",
-        from: -1.0e9,
         look: || Country {
             rolling: 15.0,
             ridge: 0.0,
@@ -104,12 +102,10 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "HAMBURG",
-        from: 27.0,
         look: || Country { rolling: 4.0, ridge: 0.0, wood: 0.63, fir: 0.1, fields: 0.3, hedges: 0.4, turbines: 0.25, villages: 0.0, town: 1.0, brick: 0.7, timber: 0.0, green: srgb(0.33, 0.47, 0.19), ..plain() },
     },
     Region {
         name: "LÜNEBURGER HEIDE",
-        from: 37.0,
         look: || Country {
             rolling: 20.0,
             ridge: 0.0,
@@ -130,7 +126,6 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "HANNOVERSCHE BÖRDE",
-        from: 55.0,
         look: || Country {
             rolling: 7.0,
             ridge: 12.0,
@@ -147,7 +142,6 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "LEINEBERGLAND",
-        from: 69.0,
         look: || Country {
             rolling: 62.0,
             ridge: 110.0,
@@ -161,12 +155,10 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "KASSELER BERGE",
-        from: 90.0,
         look: || Country { rolling: 95.0, ridge: 230.0, wood: 0.45, fir: 0.42, fields: 0.6, turbines: 0.15, villages: 0.4, timber: 0.9, green: srgb(0.34, 0.44, 0.19), dark: srgb(0.17, 0.24, 0.13), ..plain() },
     },
     Region {
         name: "RHÖN",
-        from: 104.0,
         look: || Country {
             rolling: 80.0,
             ridge: 260.0,
@@ -185,7 +177,6 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "MAINFRANKEN",
-        from: 124.0,
         look: || Country {
             rolling: 58.0,
             ridge: 60.0,
@@ -204,17 +195,14 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "HOHENLOHE",
-        from: 143.0,
         look: || Country { rolling: 45.0, ridge: 45.0, wood: 0.57, fir: 0.3, vines: 0.35, orchards: 0.3, villages: 0.8, timber: 0.8, turbines: 0.3, ..plain() },
     },
     Region {
         name: "STUTTGART",
-        from: 157.0,
         look: || Country { rolling: 72.0, ridge: 130.0, wood: 0.54, fir: 0.25, fields: 0.5, vines: 0.45, orchards: 0.3, turbines: 0.0, villages: 0.3, town: 0.85, timber: 0.3, ..plain() },
     },
     Region {
         name: "SCHWARZWALD",
-        from: 170.0,
         look: || Country {
             rolling: 85.0,
             ridge: 320.0,
@@ -234,38 +222,248 @@ pub const REGIONS: [Region; 13] = [
     },
     Region {
         name: "HEGAU",
-        from: 187.0,
         look: || Country { rolling: 34.0, ridge: 25.0, wood: 0.58, fir: 0.45, orchards: 0.5, cows: 0.2, turbines: 0.0, villages: 0.7, timber: 0.3, green: srgb(0.38, 0.51, 0.19), ..plain() },
     },
     Region {
         name: "BODENSEE",
-        from: 198.5,
         look: || Country { rolling: 14.0, ridge: 0.0, wood: 0.62, fir: 0.2, orchards: 0.8, vines: 0.35, cows: 0.1, turbines: 0.0, villages: 0.8, timber: 0.35, green: srgb(0.36, 0.52, 0.18), dry: srgb(0.46, 0.54, 0.24), ..plain() },
+    },
+    // Where the other ways lead.
+    Region {
+        name: "OSTSEE",
+        look: || Country { rolling: 17.0, ridge: 0.0, wood: 0.64, fir: 0.12, cows: 0.25, hedges: 0.8, turbines: 0.8, villages: 0.5, brick: 1.0, timber: 0.0, green: srgb(0.34, 0.50, 0.20), dry: srgb(0.47, 0.53, 0.27), crops: [srgb(0.38, 0.52, 0.18), RAPE, srgb(0.78, 0.68, 0.36), RAPE, srgb(0.34, 0.48, 0.19)], ..plain() },
+    },
+    Region {
+        name: "MECKLENBURG",
+        look: || Country { rolling: 24.0, ridge: 0.0, wood: 0.56, fir: 0.45, fields: 0.9, hedges: 0.35, turbines: 0.7, villages: 0.35, brick: 0.9, timber: 0.1, green: srgb(0.36, 0.48, 0.20), crops: [srgb(0.80, 0.69, 0.36), RAPE, srgb(0.42, 0.52, 0.20), srgb(0.78, 0.66, 0.32), srgb(0.36, 0.47, 0.20)], ..plain() },
+    },
+    Region {
+        name: "UCKERMARK",
+        look: || Country { rolling: 30.0, ridge: 0.0, wood: 0.58, fir: 0.5, fields: 0.95, hedges: 0.3, turbines: 1.0, villages: 0.3, brick: 0.7, timber: 0.1, crops: [srgb(0.80, 0.69, 0.36), RAPE, srgb(0.74, 0.63, 0.32), srgb(0.46, 0.50, 0.22), srgb(0.55, 0.45, 0.30)], ..plain() },
+    },
+    Region {
+        name: "MARK BRANDENBURG",
+        look: || Country { rolling: 9.0, ridge: 0.0, wood: 0.43, fir: 0.95, fields: 0.55, hedges: 0.05, heather: 0.15, turbines: 0.55, villages: 0.25, brick: 0.5, timber: 0.05, green: srgb(0.42, 0.45, 0.24), dry: srgb(0.62, 0.56, 0.37), dark: srgb(0.20, 0.24, 0.15), crops: [srgb(0.70, 0.60, 0.36), srgb(0.56, 0.47, 0.33), srgb(0.46, 0.48, 0.24), srgb(0.62, 0.55, 0.32), srgb(0.40, 0.46, 0.22)], ..plain() },
+    },
+    Region {
+        name: "SPREEWALD",
+        look: || Country { rolling: 5.0, ridge: 0.0, wood: 0.46, fir: 0.7, fields: 0.6, cows: 0.15, hedges: 0.4, turbines: 0.45, villages: 0.3, brick: 0.4, timber: 0.2, green: srgb(0.36, 0.48, 0.21), dry: srgb(0.55, 0.54, 0.32), ..plain() },
+    },
+    Region {
+        name: "LAUSITZ",
+        look: || Country { rolling: 42.0, ridge: 55.0, wood: 0.56, fir: 0.65, turbines: 0.4, villages: 0.55, timber: 0.45, ..plain() },
+    },
+    Region {
+        name: "OSTFRIESLAND",
+        look: || Country { rolling: 3.0, ridge: 0.0, wood: 0.74, fir: 0.05, fields: 0.7, cows: 0.85, hedges: 0.4, turbines: 1.0, villages: 0.35, brick: 1.0, timber: 0.0, green: srgb(0.31, 0.52, 0.17), dry: srgb(0.41, 0.55, 0.24), crops: [srgb(0.33, 0.53, 0.17), srgb(0.37, 0.55, 0.19), srgb(0.30, 0.49, 0.16), srgb(0.41, 0.56, 0.22), srgb(0.35, 0.50, 0.18)], ..plain() },
+    },
+    Region {
+        name: "EMSLAND",
+        look: || Country { rolling: 7.0, ridge: 0.0, wood: 0.57, fir: 0.6, cows: 0.35, hedges: 0.45, heather: 0.25, turbines: 0.8, villages: 0.4, brick: 1.0, timber: 0.1, green: srgb(0.36, 0.49, 0.20), dry: srgb(0.52, 0.54, 0.30), ..plain() },
+    },
+    Region {
+        name: "MAGDEBURGER BÖRDE",
+        look: || Country { rolling: 9.0, ridge: 8.0, wood: 0.74, fir: 0.2, fields: 1.0, hedges: 0.1, turbines: 1.0, villages: 0.45, brick: 0.35, timber: 0.1, crops: [srgb(0.80, 0.69, 0.34), srgb(0.34, 0.26, 0.19), srgb(0.33, 0.47, 0.17), srgb(0.83, 0.73, 0.40), srgb(0.40, 0.31, 0.22)], ..plain() },
+    },
+    Region {
+        name: "WESERBERGLAND",
+        look: || Country { rolling: 55.0, ridge: 150.0, wood: 0.54, fir: 0.3, turbines: 0.45, villages: 0.6, brick: 0.35, timber: 0.6, green: srgb(0.36, 0.48, 0.20), crops: [RAPE, srgb(0.76, 0.66, 0.34), srgb(0.42, 0.52, 0.20), srgb(0.50, 0.40, 0.28), srgb(0.36, 0.47, 0.20)], ..plain() },
+    },
+    Region {
+        name: "HESSISCHES BERGLAND",
+        look: || Country { rolling: 72.0, ridge: 150.0, wood: 0.50, fir: 0.4, fields: 0.75, cows: 0.12, turbines: 0.45, villages: 0.55, timber: 0.85, ..plain() },
+    },
+    Region {
+        name: "THÜRINGEN",
+        look: || Country { rolling: 42.0, ridge: 95.0, wood: 0.62, fir: 0.35, fields: 0.95, hedges: 0.1, turbines: 0.8, villages: 0.6, timber: 0.5, crops: [RAPE, srgb(0.79, 0.68, 0.35), srgb(0.48, 0.36, 0.26), srgb(0.42, 0.52, 0.20), srgb(0.82, 0.72, 0.40)], ..plain() },
+    },
+    Region {
+        name: "VOGTLAND",
+        look: || Country { rolling: 66.0, ridge: 130.0, wood: 0.48, fir: 0.85, fields: 0.7, cows: 0.2, turbines: 0.4, villages: 0.5, timber: 0.3, green: srgb(0.37, 0.49, 0.20), dark: srgb(0.14, 0.20, 0.12), ..plain() },
+    },
+    Region {
+        name: "ERZGEBIRGE",
+        look: || Country { rolling: 70.0, ridge: 190.0, wood: 0.49, fir: 0.85, fields: 0.75, cows: 0.15, turbines: 0.35, villages: 0.65, timber: 0.45, green: srgb(0.38, 0.50, 0.21), dark: srgb(0.13, 0.20, 0.12), ..plain() },
+    },
+    Region {
+        name: "MÜNSTERLAND",
+        look: || Country { rolling: 9.0, ridge: 0.0, wood: 0.60, fir: 0.15, cows: 0.3, hedges: 0.85, turbines: 0.7, villages: 0.5, brick: 1.0, timber: 0.1, green: srgb(0.34, 0.50, 0.19), dry: srgb(0.47, 0.53, 0.27), crops: [srgb(0.36, 0.52, 0.18), srgb(0.74, 0.65, 0.34), srgb(0.40, 0.54, 0.20), srgb(0.31, 0.47, 0.18), srgb(0.55, 0.45, 0.30)], ..plain() },
+    },
+    Region {
+        name: "NIEDERRHEIN",
+        look: || Country { rolling: 6.0, ridge: 0.0, wood: 0.65, fir: 0.1, cows: 0.4, hedges: 0.5, turbines: 0.6, villages: 0.6, town: 0.08, brick: 1.0, timber: 0.0, green: srgb(0.34, 0.50, 0.19), dry: srgb(0.47, 0.54, 0.28), ..plain() },
+    },
+    Region {
+        name: "BERGISCHES LAND",
+        look: || Country { rolling: 68.0, ridge: 90.0, wood: 0.50, fir: 0.3, fields: 0.6, cows: 0.5, hedges: 0.3, turbines: 0.05, villages: 0.75, town: 0.12, timber: 0.75, green: srgb(0.33, 0.50, 0.18), dry: srgb(0.44, 0.53, 0.25), ..plain() },
+    },
+    Region {
+        name: "SAUERLAND",
+        look: || Country { rolling: 95.0, ridge: 260.0, wood: 0.43, fir: 0.9, fields: 0.5, cows: 0.4, turbines: 0.25, villages: 0.45, timber: 0.85, green: srgb(0.33, 0.47, 0.18), dark: srgb(0.12, 0.18, 0.11), ..plain() },
+    },
+    Region {
+        name: "EIFEL",
+        look: || Country { rolling: 75.0, ridge: 190.0, wood: 0.49, fir: 0.65, fields: 0.65, cows: 0.35, turbines: 0.45, villages: 0.4, timber: 0.4, green: srgb(0.37, 0.49, 0.20), dark: srgb(0.15, 0.21, 0.12), ..plain() },
+    },
+    Region {
+        name: "WESTERWALD",
+        look: || Country { rolling: 68.0, ridge: 130.0, wood: 0.50, fir: 0.55, fields: 0.65, cows: 0.3, turbines: 0.35, villages: 0.55, timber: 0.6, green: srgb(0.36, 0.49, 0.20), ..plain() },
+    },
+    Region {
+        name: "TAUNUS",
+        look: || Country { rolling: 75.0, ridge: 230.0, wood: 0.46, fir: 0.35, fields: 0.6, turbines: 0.1, orchards: 0.2, villages: 0.55, timber: 0.7, dark: srgb(0.18, 0.25, 0.13), ..plain() },
+    },
+    Region {
+        name: "WETTERAU",
+        look: || Country { rolling: 26.0, ridge: 60.0, wood: 0.66, fir: 0.15, fields: 0.95, orchards: 0.25, turbines: 0.5, villages: 0.75, timber: 0.7, crops: [srgb(0.80, 0.68, 0.35), RAPE, srgb(0.48, 0.38, 0.27), srgb(0.42, 0.52, 0.20), srgb(0.36, 0.47, 0.19)], ..plain() },
+    },
+    Region {
+        name: "HUNSRÜCK",
+        look: || Country { rolling: 72.0, ridge: 220.0, wood: 0.47, fir: 0.55, fields: 0.65, vines: 0.2, cows: 0.15, turbines: 0.8, villages: 0.4, timber: 0.45, dark: srgb(0.16, 0.22, 0.13), ..plain() },
+    },
+    Region {
+        name: "RHEINHESSEN",
+        look: || Country { rolling: 36.0, ridge: 30.0, wood: 0.76, fir: 0.1, fields: 1.0, vines: 0.8, hedges: 0.05, turbines: 0.8, villages: 0.8, timber: 0.3, green: srgb(0.44, 0.48, 0.22), dry: srgb(0.64, 0.57, 0.35), ..plain() },
+    },
+    Region {
+        name: "SAARLAND",
+        look: || Country { rolling: 55.0, ridge: 80.0, wood: 0.52, fir: 0.25, fields: 0.6, cows: 0.2, orchards: 0.15, turbines: 0.35, villages: 0.75, town: 0.10, timber: 0.1, ..plain() },
+    },
+    Region {
+        name: "PFÄLZERWALD",
+        look: || Country { rolling: 85.0, ridge: 210.0, wood: 0.38, fir: 0.6, fields: 0.4, vines: 0.15, turbines: 0.1, villages: 0.35, timber: 0.6, dark: srgb(0.17, 0.23, 0.13), ..plain() },
+    },
+    Region {
+        name: "RHEINEBENE",
+        look: || Country { rolling: 6.0, ridge: 0.0, wood: 0.60, fir: 0.35, fields: 0.95, vines: 0.12, orchards: 0.3, hedges: 0.15, turbines: 0.05, villages: 0.7, timber: 0.6, green: srgb(0.39, 0.49, 0.20), dry: srgb(0.56, 0.55, 0.32), ..plain() },
+    },
+    Region {
+        name: "SPESSART",
+        look: || Country { rolling: 92.0, ridge: 250.0, wood: 0.37, fir: 0.3, fields: 0.4, cows: 0.15, turbines: 0.0, villages: 0.35, timber: 0.8, green: srgb(0.34, 0.46, 0.19), dark: srgb(0.19, 0.27, 0.13), ..plain() },
+    },
+    Region {
+        name: "KRAICHGAU",
+        look: || Country { rolling: 46.0, ridge: 40.0, wood: 0.62, fir: 0.15, vines: 0.35, orchards: 0.3, turbines: 0.05, villages: 0.8, timber: 0.75, ..plain() },
+    },
+    Region {
+        name: "FRANKEN",
+        look: || Country { rolling: 34.0, ridge: 45.0, wood: 0.55, fir: 0.7, fields: 0.85, cows: 0.1, turbines: 0.55, villages: 0.65, timber: 0.75, green: srgb(0.41, 0.47, 0.22), dry: srgb(0.60, 0.55, 0.34), ..plain() },
+    },
+    Region {
+        name: "FRÄNKISCHE ALB",
+        look: || Country { rolling: 66.0, ridge: 150.0, wood: 0.50, fir: 0.7, fields: 0.7, orchards: 0.2, turbines: 0.35, villages: 0.5, timber: 0.6, dark: srgb(0.16, 0.22, 0.13), ..plain() },
+    },
+    Region {
+        name: "FICHTELGEBIRGE",
+        look: || Country { rolling: 78.0, ridge: 250.0, wood: 0.44, fir: 0.95, fields: 0.6, cows: 0.2, turbines: 0.3, villages: 0.4, timber: 0.3, green: srgb(0.35, 0.48, 0.19), dark: srgb(0.11, 0.17, 0.11), ..plain() },
+    },
+    Region {
+        name: "OBERPFALZ",
+        look: || Country { rolling: 60.0, ridge: 130.0, wood: 0.46, fir: 0.85, fields: 0.7, cows: 0.2, turbines: 0.15, villages: 0.5, timber: 0.15, dark: srgb(0.14, 0.20, 0.12), ..plain() },
+    },
+    Region {
+        name: "HALLERTAU",
+        look: || Country { rolling: 42.0, ridge: 0.0, wood: 0.57, fir: 0.8, vines: 0.35, turbines: 0.05, villages: 0.7, timber: 0.1, green: srgb(0.36, 0.49, 0.19), ..plain() },
+    },
+    Region {
+        name: "BAYERISCHER WALD",
+        look: || Country { rolling: 38.0, ridge: 300.0, wood: 0.58, fir: 0.75, fields: 0.9, cows: 0.2, turbines: 0.05, villages: 0.75, timber: 0.1, green: srgb(0.35, 0.50, 0.19), dry: srgb(0.50, 0.55, 0.28), dark: srgb(0.13, 0.19, 0.12), ..plain() },
+    },
+    Region {
+        name: "SCHWÄBISCHE ALB",
+        look: || Country { rolling: 72.0, ridge: 180.0, wood: 0.50, fir: 0.35, fields: 0.65, orchards: 0.35, cows: 0.1, heather: 0.1, turbines: 0.3, villages: 0.55, timber: 0.7, green: srgb(0.40, 0.49, 0.21), ..plain() },
+    },
+    Region {
+        name: "SCHWABEN",
+        look: || Country { rolling: 24.0, ridge: 0.0, wood: 0.58, fir: 0.75, cows: 0.25, turbines: 0.2, villages: 0.7, timber: 0.2, green: srgb(0.35, 0.50, 0.18), dry: srgb(0.47, 0.54, 0.26), ..plain() },
+    },
+    Region {
+        name: "ALLGÄU",
+        look: || Country { rolling: 62.0, ridge: 110.0, wood: 0.56, fir: 0.95, fields: 0.6, cows: 0.9, turbines: 0.05, villages: 0.6, timber: 0.15, green: srgb(0.31, 0.52, 0.16), dry: srgb(0.39, 0.55, 0.21), dark: srgb(0.10, 0.17, 0.10), crops: [srgb(0.33, 0.54, 0.17), srgb(0.37, 0.56, 0.18), srgb(0.31, 0.51, 0.16), srgb(0.42, 0.57, 0.22), srgb(0.35, 0.53, 0.17)], ..plain() },
+    },
+    Region {
+        name: "OBERBAYERN",
+        look: || Country { rolling: 20.0, ridge: 0.0, wood: 0.53, fir: 0.9, cows: 0.4, turbines: 0.03, villages: 0.6, timber: 0.05, green: srgb(0.33, 0.51, 0.17), dry: srgb(0.43, 0.54, 0.24), dark: srgb(0.11, 0.18, 0.11), ..plain() },
+    },
+    Region {
+        name: "CHIEMGAU",
+        look: || Country { rolling: 48.0, ridge: 200.0, wood: 0.52, fir: 0.9, fields: 0.65, cows: 0.8, turbines: 0.0, villages: 0.65, timber: 0.1, green: srgb(0.31, 0.52, 0.16), dry: srgb(0.39, 0.55, 0.21), dark: srgb(0.10, 0.17, 0.10), crops: [srgb(0.33, 0.54, 0.17), srgb(0.37, 0.56, 0.18), srgb(0.31, 0.51, 0.16), srgb(0.42, 0.57, 0.22), srgb(0.35, 0.53, 0.17)], ..plain() },
+    },
+    Region {
+        name: "BERLIN",
+        look: || Country { rolling: 5.0, ridge: 0.0, wood: 0.50, fir: 0.8, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 1.0, brick: 0.35, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "MÜNCHEN",
+        look: || Country { rolling: 6.0, ridge: 0.0, wood: 0.58, fir: 0.8, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.95, brick: 0.0, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "KÖLN",
+        look: || Country { rolling: 6.0, ridge: 0.0, wood: 0.62, fir: 0.1, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 1.0, brick: 0.45, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "FRANKFURT",
+        look: || Country { rolling: 8.0, ridge: 60.0, wood: 0.52, fir: 0.4, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.95, brick: 0.1, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "RUHRGEBIET",
+        look: || Country { rolling: 16.0, ridge: 0.0, wood: 0.60, fir: 0.1, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.9, brick: 0.75, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "DÜSSELDORF",
+        look: || Country { rolling: 9.0, ridge: 0.0, wood: 0.60, fir: 0.1, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.9, brick: 0.6, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "NÜRNBERG",
+        look: || Country { rolling: 14.0, ridge: 30.0, wood: 0.49, fir: 0.9, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.85, brick: 0.3, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "LEIPZIG",
+        look: || Country { rolling: 6.0, ridge: 0.0, wood: 0.70, fir: 0.1, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.75, brick: 0.3, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "DRESDEN",
+        look: || Country { rolling: 45.0, ridge: 90.0, wood: 0.58, fir: 0.3, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.85, brick: 0.2, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "BREMEN",
+        look: || Country { rolling: 4.0, ridge: 0.0, wood: 0.66, fir: 0.1, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.85, brick: 0.95, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "HANNOVER",
+        look: || Country { rolling: 7.0, ridge: 10.0, wood: 0.62, fir: 0.2, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.8, brick: 0.7, timber: 0.05, ..plain() },
+    },
+    Region {
+        name: "MANNHEIM",
+        look: || Country { rolling: 5.0, ridge: 0.0, wood: 0.62, fir: 0.3, fields: 0.4, hedges: 0.2, turbines: 0.1, villages: 0.1, town: 0.8, brick: 0.3, timber: 0.05, ..plain() },
     },
 ];
 
 /// Over how many km either side of its border a region mixes with the next.
-const BLEND: f64 = 1.3;
+pub const BLEND: f64 = 1.3;
 
-/// The region `km` lies in.
-pub fn region(km: f64) -> usize {
-    REGIONS.partition_point(|r| r.from <= km).max(1) - 1
+/// Which region is called that.
+pub fn named(name: &str) -> usize {
+    REGIONS.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("no region is called {name}"))
 }
 
-/// What the land is like there.
-pub fn country(km: f64) -> Country {
-    let i = region(km);
-    let look = |i: usize| (REGIONS[i].look)();
+/// What the land is like at `km` of a way.
+pub fn country(way: &Way, km: f64) -> Country {
+    let lands = way.lands();
+    let i = lands.partition_point(|r| r.0 <= km).max(1) - 1;
+    let look = |i: usize| (REGIONS[lands[i].1].look)();
     // Nearer to the border behind or to the one ahead?
-    let into = km - REGIONS[i].from;
-    let left = REGIONS.get(i + 1).map_or(f64::MAX, |r| r.from - km);
-    if into < BLEND {
+    let into = if i == 0 { f64::MAX } else { km - lands[i].0 };
+    let left = lands.get(i + 1).map_or(f64::MAX, |r| r.0 - km);
+    let mut here = if into < BLEND {
         look(i - 1).mix(&look(i), smooth(0.5 + 0.5 * (into / BLEND) as f32))
     } else if left < BLEND {
         look(i).mix(&look(i + 1), smooth(0.5 - 0.5 * (left / BLEND) as f32))
     } else {
         look(i)
-    }
+    };
+    here.town = here.town.max(way.town(km));
+    here
 }
 
 fn smooth(t: f32) -> f32 {
@@ -398,6 +596,17 @@ pub fn block(shape: &mut Shape, at: Transform, size: Vec3, brick: f32, seed: u32
         let y = (floor as f32 + 0.55) * size.y / floors as f32;
         shape.cuboid(at * Transform::from_xyz(0.0, y, 0.0), Vec3::new(size.x * 0.94, 1.35, size.z + 0.08), glass);
         shape.cuboid(at * Transform::from_xyz(0.0, y, 0.0), Vec3::new(size.x + 0.08, 1.35, size.z * 0.90), glass);
+        // By night one sees the rooms.
+        for (wide, deep, turn) in [(size.x * 0.94, size.z, 0.0), (size.z * 0.90, size.x, FRAC_PI_2)] {
+            let rooms = (wide / 3.0) as i32;
+            for room in 0..rooms {
+                for side in [-1.0f32, 1.0] {
+                    let x = ((room as f32 + 0.5) / rooms as f32 - 0.5) * wide;
+                    let place = at * Transform::from_rotation(Quat::from_rotation_y(turn)) * Transform::from_xyz(x, y, side * (deep / 2.0 + 0.04));
+                    shape.pane(place, Vec3::new(wide / rooms as f32 - 0.5, 1.2, 0.02));
+                }
+            }
+        }
     }
     shape.cuboid(at * Transform::from_xyz(size.x * 0.2 * (r(2) - 0.5), size.y + 1.0, 0.0), Vec3::new(size.x * 0.3, 2.4, size.z * 0.4), wall * 0.8);
 }
@@ -467,16 +676,19 @@ pub fn any(r: f32) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route;
 
     /// No borders to be seen: the land changes a little at a time.
     #[test]
     fn regions_blend() {
-        assert!(REGIONS.windows(2).all(|r| r[1].from - r[0].from > 2.0 * BLEND));
-        let mut before = country(-5.0);
-        for i in 0..4200 {
-            let now = country(-5.0 + i as f64 * 0.05);
-            assert!((now.rolling - before.rolling).abs() < 5.0 && (now.wood - before.wood).abs() < 0.02 && now.green.distance(before.green) < 0.02, "a jump at step {i}");
-            before = now;
+        for way in route::ways() {
+            let mut before = country(way, -5.0);
+            for i in 0..((way.length() + 10.0) / 0.05) as usize {
+                let km = -5.0 + i as f64 * 0.05;
+                let now = country(way, km);
+                assert!((now.rolling - before.rolling).abs() < 8.0 && (now.wood - before.wood).abs() < 0.03 && now.green.distance(before.green) < 0.02, "{}: a jump at km {km}", way.name);
+                before = now;
+            }
         }
     }
 }

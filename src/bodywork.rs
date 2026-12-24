@@ -17,7 +17,7 @@ use crate::{
     controls::Player,
     shapes::{Shape, srgb},
     skin::{self, Patch, Skin, Wheels},
-    sky::Mood,
+    weather::Weather,
     textures,
 };
 
@@ -74,15 +74,11 @@ struct Beam;
 
 fn headlights(
     mut commands: Commands,
-    mood: Res<Mood>,
+    weather: Res<Weather>,
     cars: Query<Entity, With<Player>>,
     mut beams: Query<(&ChildOf, &mut SpotLight), With<Beam>>,
 ) {
-    let lumens = match *mood {
-        Mood::Afternoon => 0.0,
-        Mood::Sunset => 9_000_000.0,
-        Mood::Rain => 5_000_000.0,
-    };
+    let lumens = weather.beam();
     for (_, mut light) in &mut beams {
         if light.intensity != lumens {
             light.intensity = lumens;

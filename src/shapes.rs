@@ -18,6 +18,15 @@ pub struct Shape {
     /// Only for meshes with a normal map: one per vertex, or none at all.
     pub tangents: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// What may shine by night: not part of the mesh.
+    pub panes: Vec<Pane>,
+}
+
+/// A window, or a lamp of some colour.
+pub struct Pane {
+    pub at: Transform,
+    pub size: Vec3,
+    pub lamp: Option<Vec3>,
 }
 
 /// A colour as painted, from sRGB, to the linear values meshes carry.
@@ -64,6 +73,17 @@ impl Shape {
         ] {
             self.quad(face, color);
         }
+    }
+
+    /// A window: behind it there may be light by night. A little larger than
+    /// the glass drawn there.
+    pub fn pane(&mut self, at: Transform, size: Vec3) {
+        self.panes.push(Pane { at, size: size + 0.04, lamp: None });
+    }
+
+    /// A lamp that is on every night.
+    pub fn lamp(&mut self, at: Transform, size: Vec3, color: Vec3) {
+        self.panes.push(Pane { at, size, lamp: Some(color) });
     }
 
     /// A round bar or cone standing on `at`'s origin along its y, `foot`

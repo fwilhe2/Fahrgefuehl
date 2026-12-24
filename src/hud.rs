@@ -5,6 +5,7 @@ use std::f32::consts::PI;
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, ui::UiTransform};
 
 use crate::{
+    autobahn::Road,
     bodywork::Livery,
     car::{CarSpec, CarState},
     circuit::{Circuit, LapTimer, clock},
@@ -96,7 +97,7 @@ pub struct OnMap(pub Color);
 pub struct Notes(pub Vec<String>);
 
 /// Draws the map of the place gone to.
-fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>>, mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut panel: Single<&mut Node, With<MapPanel>>) {
+fn chart(mut commands: Commands, level: Res<Level>, (circuit, road): (Option<Res<Circuit>>, Option<Res<Road>>), mut images: ResMut<Assets<Image>>, mut map: Single<&mut ImageNode, With<MapImage>>, mut panel: Single<&mut Node, With<MapPanel>>) {
     if !level.is_changed() {
         return;
     }
@@ -111,7 +112,7 @@ fn chart(mut commands: Commands, level: Res<Level>, circuit: Option<Res<Circuit>
         (None, Level::Autobahn) => {
             let (low, high) = route::chart();
             let chart = Chart(low, high);
-            let image = route::map_image(|p| from_map(&chart, p));
+            let image = road.map_or(&route::ways()[0], |r| r.way).map_image(|p| on_map(&chart, p));
             (Some(chart), Some(image))
         }
         _ => (None, None),
@@ -217,11 +218,6 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut fonts: R
 pub fn on_map(&Chart(low, high): &Chart, at: Vec2) -> Vec2 {
     let size = (high - low).max_element() * 1.16;
     (at - (low + high) / 2.0) / size + 0.5
-}
-
-/// And back.
-fn from_map(&Chart(low, high): &Chart, p: Vec2) -> Vec2 {
-    (p - 0.5) * (high - low).max_element() * 1.16 + (low + high) / 2.0
 }
 
 fn map_image(circuit: &Circuit, chart: &Chart) -> Image {

@@ -24,6 +24,7 @@ mod loading;
 mod menu;
 mod navi;
 mod particles;
+mod photo;
 mod playground;
 mod picker;
 mod race;
@@ -209,7 +210,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins((handling::HandlingPlugin { base: spec.clone() }, roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
+    .add_plugins((handling::HandlingPlugin { base: spec.clone() }, roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, photo::PhotoPlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
     .add_systems(Startup, move |mut commands: Commands| {
         commands.spawn((car_bundle(spec.clone(), start), Player, LapTimer::default()));
     })

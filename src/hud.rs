@@ -20,6 +20,7 @@ use crate::{
     letters,
     level::Level,
     navi::Navi,
+    photo::Photo,
     race::{Phase, Race, Racer},
     route::{self, Way},
     replay::Tape,
@@ -310,8 +311,8 @@ fn fit(windows: Query<&Window>, mut scale: ResMut<UiScale>) {
     }
 }
 
-fn visible(game: Res<Game>, mut parts: Query<&mut Visibility, With<Hud>>) {
-    let to = if game.mode == Mode::Menu || game.results || std::env::var_os("RACING_NO_HUD").is_some() { Visibility::Hidden } else { Visibility::Inherited };
+fn visible(game: Res<Game>, photo: Res<Photo>, mut parts: Query<&mut Visibility, With<Hud>>) {
+    let to = if game.mode == Mode::Menu || game.results || photo.on || std::env::var_os("RACING_NO_HUD").is_some() { Visibility::Hidden } else { Visibility::Inherited };
     for mut v in &mut parts {
         v.set_if_neq(to);
     }

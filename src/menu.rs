@@ -20,6 +20,7 @@ use crate::{
     letters,
     loading::Curtain,
     navi::Navi,
+    photo::Photo,
     picker::{List, Picker},
     race::{Race, Racer, Skill},
     score,
@@ -51,6 +52,7 @@ enum Item {
     Start,
     Resume,
     Restart,
+    Photo,
     ToMenu,
     Back,
     Quit,
@@ -100,8 +102,8 @@ impl Page {
             Page::Car => &[Paint, Handling, Back],
             Page::Settings => &[Graphics, Screen, Sound, Back],
             Page::Controls | Page::Credits => &[Back],
-            Page::Pause if mode == Mode::Autobahn => &[Resume, Restart, Many(List::Goal), Many(List::Tempomat), Handling, Open(Page::Settings), Open(Page::Controls), ToMenu],
-            Page::Pause => &[Resume, Restart, Handling, Open(Page::Settings), Open(Page::Controls), ToMenu],
+            Page::Pause if mode == Mode::Autobahn => &[Resume, Restart, Many(List::Goal), Many(List::Tempomat), Handling, Photo, Open(Page::Settings), Open(Page::Controls), ToMenu],
+            Page::Pause => &[Resume, Restart, Handling, Photo, Open(Page::Settings), Open(Page::Controls), ToMenu],
             Page::Results => &[Restart, ToMenu],
         }
     }
@@ -135,6 +137,7 @@ pub struct Things<'w> {
     loud: ResMut<'w, Loudness>,
     tempomat: ResMut<'w, Tempomat>,
     navi: ResMut<'w, Navi>,
+    photo: ResMut<'w, Photo>,
 }
 
 /// What a row is like.
@@ -159,6 +162,7 @@ impl Item {
             Item::Start => "Start",
             Item::Resume => "Resume",
             Item::Restart => "Restart",
+            Item::Photo => "Photo",
             Item::ToMenu => "Main menu",
             Item::Back => "Back",
             Item::Quit => "Quit",
@@ -262,6 +266,7 @@ impl Item {
             Item::Screen => "F11 does that anywhere".into(),
             Item::Sound => "M turns it off and on anywhere".into(),
             Item::Restart => "from the beginning".into(),
+            Item::Photo => "nothing in the way, and the camera goes where you like".into(),
             _ => String::new(),
         }
     }
@@ -310,7 +315,7 @@ pub fn choose(
     (mut commands, players): (Commands, Query<Entity, With<Player>>),
 ) {
     // Not through the curtain, nor when one is on the way already.
-    if picker.busy || wanted.0.is_some() || !curtain.is_empty() {
+    if picker.busy || t.photo.on || wanted.0.is_some() || !curtain.is_empty() {
         return;
     }
     let menu = &mut *menu;
@@ -422,6 +427,7 @@ pub fn choose(
             clock.unpause();
         }
         Item::Restart => wanted.0 = Some(t.game.mode),
+        Item::Photo => t.photo.on = true,
         Item::ToMenu => wanted.0 = Some(Mode::Menu),
         Item::Quit => {
             exit.write(AppExit::Success);
@@ -495,7 +501,7 @@ pub fn show(
     mut title: Local<Option<Handle<Image>>>,
     mut drawn: Local<String>,
 ) {
-    let up = first(&t.game).filter(|up| menu.first == Some(*up));
+    let up = first(&t.game).filter(|up| menu.first == Some(*up) && !t.photo.on);
     let mut standings: Vec<_> = if t.game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings.iter().map(|(r, you)| (format!("{}  {:<6}  {}", r.place, r.name, r.finish.map_or("  -".into(), clock)), *you)).collect();
@@ -757,6 +763,7 @@ mod tests {
             .init_resource::<Menu>()
             .init_resource::<Race>()
             .init_resource::<Loudness>()
+            .init_resource::<Photo>()
             .init_resource::<Graphics>()
             .init_resource::<Tempomat>()
             .init_resource::<Navi>()

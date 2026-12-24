@@ -191,6 +191,10 @@ can stay on the camera. The camera stays where the right stick or the mouse
 puts it while the car stands (also in the pause, to look at the dents) and
 comes back behind it a moment after one lets go while it drives.
 
+*Photo* in the pause clears the screen of everything but the picture: the
+camera goes round the car, nearer and farther, and Enter (A, or a click) keeps
+what it sees in `saves/pictures/`.
+
 ## Tuning
 
 Every number of the car is a slider on the tuning panel (F1), and the

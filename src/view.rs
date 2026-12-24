@@ -16,6 +16,7 @@ use crate::{
     car::{CarSpec, CarState},
     controls::Player,
     game::{Game, Mode},
+    photo::Photo,
     picker::Picker,
     race::{COUNTDOWN, Phase, Race},
     stadium::Ball,
@@ -222,7 +223,7 @@ pub fn chase(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     balls: Query<&Transform, (With<Ball>, Without<Player>, Without<Chase>)>,
-    (picker, fixed): (Res<Picker>, Local<Fixed>),
+    (picker, photo, fixed): (Res<Picker>, Res<Photo>, Local<Fixed>),
     (buttons, mouse, wheel): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
 ) {
     let dt = time.delta_secs();
@@ -238,9 +239,19 @@ pub fn chase(
     }
 
     if !picker.busy {
-        let stick = pads.iter().map(|p| p.right_stick()).fold(Vec2::ZERO, |a, b| if b.length() > a.length() { b } else { a });
+        let mut stick = pads.iter().map(|p| p.right_stick()).fold(Vec2::ZERO, |a, b| if b.length() > a.length() { b } else { a });
+        if photo.on {
+            // Nothing else to do for the rest of the hand.
+            let held = |more: &[KeyCode], less: &[KeyCode], pad: [GamepadButton; 2]| {
+                let on = |keyed: &[KeyCode], b| (keys.any_pressed(keyed.iter().copied()) || pads.iter().any(|p| p.pressed(b))) as i32 as f32;
+                on(more, pad[0]) - on(less, pad[1])
+            };
+            use {GamepadButton as Pad, KeyCode as Key};
+            stick += 0.7 * Vec2::new(held(&[Key::ArrowRight, Key::KeyD], &[Key::ArrowLeft, Key::KeyA], [Pad::DPadRight, Pad::DPadLeft]), held(&[Key::ArrowUp, Key::KeyW], &[Key::ArrowDown, Key::KeyS], [Pad::DPadUp, Pad::DPadDown]));
+            chase.far -= 1.2 * real.delta_secs().min(0.05) * held(&[Key::PageUp], &[Key::PageDown], [Pad::RightTrigger, Pad::LeftTrigger]);
+        }
         // In a menu the mouse is for that.
-        let free = game.mode != Mode::Menu && !game.paused && !game.results;
+        let free = game.mode != Mode::Menu && !game.paused && !game.results || photo.on;
         let dragged = (free && buttons.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])).then_some(mouse.delta);
         if free {
             let lines = wheel.delta.y * if wheel.unit == MouseScrollUnit::Pixel { 1.0 / 40.0 } else { 1.0 };

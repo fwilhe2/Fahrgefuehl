@@ -45,7 +45,7 @@ There are:
 - **Race**: five rivals, 1 to 9 laps, three strengths. They drive the same
   car with the same physics, look for a way past, leave room, and draft.
   A **cup** is one race on each of the five tracks, with points for every
-  place: 10, 7, 5, 3, 2 and 1.
+  place: 10, 7, 5, 3, 2 and 1. Who wins gets fireworks.
 - **Time trial**: alone against the clock and the ghost of your best lap,
   which is kept in `saves/`.
 - **Free drive**: the circuit alone; on the Heimring `T` switches to the

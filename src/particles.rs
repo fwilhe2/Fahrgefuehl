@@ -238,6 +238,23 @@ impl Particles {
         });
     }
 
+    /// What a firework leaves on its way up.
+    pub fn trail(&mut self, at: Vec3) {
+        let (j, r) = (self.jitter(), self.random());
+        self.add(Particle { at, velocity: j * 1.5, age: 0.0, life: 0.25 + 0.35 * r, size: (0.45, 0.15), color: Vec3::new(5.0, 3.2, 1.4), alpha: 0.8, drag: 1.0, fall: 4.0, glows: true, streak: 0.0, turn: 0.0 });
+    }
+
+    /// A ball of stars, high up.
+    pub fn firework(&mut self, at: Vec3, color: Vec3) {
+        let fast = 30.0 + 18.0 * self.random();
+        for n in 0..130 {
+            let (j, r) = (self.jitter().normalize_or(Vec3::Y), self.random());
+            // A few white ones in the middle.
+            let (speed, color) = if n % 6 == 0 { (0.45 * fast, Vec3::splat(6.0)) } else { (fast * (0.92 + 0.12 * r), color) };
+            self.add(Particle { at, velocity: j * speed, age: 0.0, life: 1.2 + 0.9 * r, size: (0.40, 0.18), color, alpha: 1.0, drag: 1.2, fall: 4.0, glows: true, streak: 0.04, turn: 0.0 });
+        }
+    }
+
     /// Something blows up.
     pub fn bang(&mut self, at: Vec3) {
         // There must be room for it.

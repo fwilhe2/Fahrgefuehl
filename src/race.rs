@@ -141,6 +141,13 @@ pub struct Racer {
     pub finish: Option<f32>,
 }
 
+#[cfg(test)]
+impl Racer {
+    pub fn at(place: usize) -> Self {
+        Racer { name: "You", progress: 0.0, from_line: 0.0, place, finish: None }
+    }
+}
+
 /// A computer driver.
 #[derive(Component, Clone, Debug, Default)]
 pub struct Rival {

@@ -245,6 +245,9 @@ pub struct Drive {
     /// Countdown tones so far; the last one of a start is higher.
     pub beeps: u32,
     pub go: bool,
+    /// Bangs far off so far, and how loud the last one was.
+    pub booms: u32,
+    pub boom: f32,
     /// From the tuning panel.
     pub pitch: f32,
     pub volume: f32,
@@ -313,6 +316,10 @@ struct CarVoice {
     beeps: u32,
     beep: f32,
     beep_wave: Wave,
+    // Something bursts in the distance.
+    booms: u32,
+    boom: f32,
+    boom_filter: Biquad,
     volume: Glide,
 }
 
@@ -359,6 +366,9 @@ impl CarVoice {
             beeps: 0,
             beep: 0.0,
             beep_wave: Wave::default(),
+            booms: 0,
+            boom: 0.0,
+            boom_filter: Biquad::lowpass(130.0, 0.8),
             volume: Glide::new(0.0, 0.08),
         }
     }
@@ -383,6 +393,10 @@ impl CarVoice {
         if d.beeps != self.beeps {
             self.beeps = d.beeps;
             self.beep = 1.0;
+        }
+        if d.booms != self.booms {
+            self.booms = d.booms;
+            self.boom = self.boom.max(d.boom.min(1.0));
         }
         let revs = (self.rpm.now / d.redline.max(1000.0)).clamp(0.0, 1.0);
         let open = self.throttle.now;
@@ -466,11 +480,18 @@ impl Voice for CarVoice {
         self.beep *= if self.drive.go { 0.99993 } else { 0.99985 };
         let beep = self.beep_wave.sine(if self.drive.go { 294.0 } else { 196.0 }) * self.beep * 0.22;
 
+        self.boom *= 0.99992;
+        let boom = self.boom_filter.run(self.noise.white()) * self.boom * self.boom * 2.4;
+
         let volume = self.volume.step();
-        let own = engine + pop + squeal + wind + road + thump + crunch + scrape + rush + beep;
+        let own = engine + pop + squeal + wind + road + thump + crunch + scrape + rush + beep + boom;
         [soften(volume * (own + other * (1.0 - side))), soften(volume * (own + other * (1.0 + side)))]
     }
 }
+
+/// Bangs far off: how many so far, and how loud the last one is, to 1.
+#[derive(Resource, Default)]
+pub struct Booms(pub u32, pub f32);
 
 #[derive(Resource)]
 struct CarSound(Arc<Mutex<Drive>>);
@@ -496,7 +517,7 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Loudness>().add_systems(Update, loudness);
+        app.init_resource::<Loudness>().init_resource::<Booms>().add_systems(Update, loudness);
         if wanted() {
             app.add_audio_source::<Synth>();
             let shared = Arc::new(Mutex::new(Drive::default()));
@@ -518,6 +539,7 @@ fn follow(
     race: Res<Race>,
     car: Single<(&CarSpec, &CarState, &GlobalTransform), With<Player>>,
     others: Query<(&CarState, &GlobalTransform), Or<(With<Rival>, With<crate::stadium::Striker>)>>,
+    booms: Res<Booms>,
     mut beeps: Local<(u32, u32)>,
 ) {
     let (spec, state, transform) = *car;
@@ -561,6 +583,8 @@ fn follow(
             near_throttle,
             beeps: beeps.0,
             go: number == 0,
+            booms: booms.0,
+            boom: booms.1,
         };
     }
 }
@@ -625,6 +649,8 @@ mod tests {
             near_throttle: 1.0,
             beeps: 1,
             go: true,
+            booms: 1,
+            boom: 1.0,
             pitch: 1.0,
             volume: 1.0,
         }));
@@ -738,6 +764,7 @@ mod following {
         app.add_plugins(MinimalPlugins)
             .insert_resource(CarSound(shared.clone()))
             .init_resource::<SoundSettings>()
+            .init_resource::<Booms>()
             .init_resource::<Race>()
             .insert_resource(Game { mode: Mode::Race, ..default() })
             .add_systems(Update, follow);

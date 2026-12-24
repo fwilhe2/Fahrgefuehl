@@ -11,6 +11,7 @@ mod circuit;
 mod controls;
 mod country;
 mod damage;
+mod fireworks;
 mod game;
 mod hand;
 mod handling;
@@ -211,7 +212,7 @@ fn main() {
         replay::ReplayPlugin,
         tuning::TuningPlugin,
     ))
-    .add_plugins((handling::HandlingPlugin { base: spec.clone() }, roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, photo::PhotoPlugin, night::NightPlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
+    .add_plugins((handling::HandlingPlugin { base: spec.clone() }, roadside::RoadsideVisuals, game::GamePlugin, score::ScorePlugin, photo::PhotoPlugin, night::NightPlugin, fireworks::FireworksPlugin, settings::SettingsPlugin, shaders::ShadersPlugin, landmarks::LandmarksPlugin))
     .add_systems(Startup, move |mut commands: Commands| {
         commands.spawn((car_bundle(spec.clone(), start), Player, LapTimer::default()));
     })

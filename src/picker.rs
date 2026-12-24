@@ -18,7 +18,7 @@ use crate::{
     game::{Game, Mode},
     hand::{Asked, Hand, along, under},
     hud::{UI_DIM, UI_RED},
-    menu::{SOLID, Scale, hints},
+    menu::{SOLID, hints},
     navi::{self, BLUE, Navi, Place, better, cities, find, real},
     route::{self, SCALE},
     tempomat::Tempomat,
@@ -376,9 +376,8 @@ pub fn pick(
 struct Root;
 
 /// Draws the list, afresh whenever something in it changes.
-fn draw(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<Game>, asked: Res<Asked>, scale: Scale, roots: Query<Entity, With<Root>>, mut drawn: Local<String>) {
-    let k = scale.now();
-    let now = picker.open.map_or(String::new(), |list| format!("{list:?} {} {} {} {:?} {k}", picker.typed, picker.at, picker.top, asked.hand));
+fn draw(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<Game>, asked: Res<Asked>, roots: Query<Entity, With<Root>>, mut drawn: Local<String>) {
+    let now = picker.open.map_or(String::new(), |list| format!("{list:?} {} {} {} {:?}", picker.typed, picker.at, picker.top, asked.hand));
     if *drawn == now {
         return;
     }
@@ -387,8 +386,7 @@ fn draw(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<
         commands.entity(root).despawn();
     }
     let Some(list) = picker.open else { return };
-    let px = |v: f32| Val::Px(v * k);
-    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px((size * k).round()), ..default() }, TextColor(color));
+    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color));
     let round = BorderRadius::all(px(5.0));
     let all = picker.fitting(&game);
     let firsts = letters(list, &all);
@@ -458,7 +456,7 @@ fn draw(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<
                         vec![("Stick".into(), "choose"), (format!("{lb} {rb}"), if firsts.is_empty() { "further" } else { "next letter" }), (a.into(), "take it"), (b.into(), "leave it")]
                     }
                 };
-                hints(panel, k, &keys);
+                hints(panel, &keys);
             });
         });
 }

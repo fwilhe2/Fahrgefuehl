@@ -430,24 +430,9 @@ pub fn choose(
     }
 }
 
-/// How large the menus are drawn: a full screen away from the sofa needs
-/// larger letters than a small window.
-#[derive(SystemParam)]
-pub struct Scale<'w, 's>(Query<'w, 's, &'static Window>);
-
-impl Scale<'_, '_> {
-    pub fn now(&self) -> f32 {
-        let Some(window) = self.0.iter().next() else { return 1.0 };
-        let fits = (window.width() / 1280.0).min(window.height() / 720.0);
-        // In steps, or every size has letters of its own.
-        ((fits * 20.0).round() / 20.0).clamp(0.4, 4.0)
-    }
-}
-
 /// What to press, and what that does; for what is in the hand.
-pub fn hints(panel: &mut ChildSpawnerCommands, k: f32, all: &[(String, &str)]) {
-    let px = |v: f32| Val::Px(v * k);
-    let font = TextFont { font_size: FontSize::Px((14.0 * k).round()), ..default() };
+pub fn hints(panel: &mut ChildSpawnerCommands, all: &[(String, &str)]) {
+    let font = TextFont { font_size: FontSize::Px(14.0), ..default() };
     panel.spawn(Node { align_items: AlignItems::Center, margin: UiRect::axes(px(10.0), px(4.0)), ..default() }).with_children(|row| {
         for (key, does) in all {
             row.spawn((Node { padding: UiRect::axes(px(7.0), px(2.0)), border_radius: BorderRadius::all(px(4.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85))))
@@ -503,7 +488,6 @@ pub fn show(
     menu: Res<Menu>,
     t: Things,
     asked: Res<Asked>,
-    scale: Scale,
     racers: Query<(&Racer, Has<Player>)>,
     roots: Query<Entity, With<Root>>,
     mut images: ResMut<Assets<Image>>,
@@ -511,14 +495,13 @@ pub fn show(
     mut drawn: Local<String>,
 ) {
     let up = first(&t.game).filter(|up| menu.first == Some(*up));
-    let k = scale.now();
     let mut standings: Vec<_> = if t.game.results { racers.iter().collect() } else { Vec::new() };
     standings.sort_by_key(|(r, _)| r.place);
     let table: Vec<(String, bool)> = standings.iter().map(|(r, you)| (format!("{}  {:<6}  {}", r.place, r.name, r.finish.map_or("  -".into(), clock)), *you)).collect();
     let now = up.map_or(String::new(), |up| {
         let g = &t.game;
         let drive = (g.track, g.road, g.from, g.hour, g.style, g.paint, &t.navi.goal);
-        format!("{up:?}{:?}{} {:?} {:?}{k}{drive:?}{:?}{}{:?}{:?}{}{}{}{table:?}", menu.then, menu.at, menu.over, asked.hand, t.race.skill, t.race.laps, *t.mood, *t.graphics, t.muted.0, t.tempomat.on, t.tempomat.kmh)
+        format!("{up:?}{:?}{} {:?} {:?}{drive:?}{:?}{}{:?}{:?}{}{}{}{table:?}", menu.then, menu.at, menu.over, asked.hand, t.race.skill, t.race.laps, *t.mood, *t.graphics, t.muted.0, t.tempomat.on, t.tempomat.kmh)
     });
     if *drawn == now {
         return;
@@ -534,8 +517,7 @@ pub fn show(
     let home = up == Page::Home;
     let title = title.get_or_insert_with(|| images.add(letters::image("FAHRGEFÜHL"))).clone();
 
-    let px = |v: f32| Val::Px(v * k);
-    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px((size * k).round()), ..default() }, TextColor(color));
+    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color));
     let round = BorderRadius::all(px(5.0));
     let light = |alpha: f32| Color::srgba(1.0, 1.0, 1.0, alpha);
     let head = match page {
@@ -700,7 +682,7 @@ pub fn show(
                 if !matches!(page, Page::Home | Page::Controls | Page::Credits | Page::Results) {
                     panel.spawn((text(15.0, light(0.9), list[at].words(page, &t)), Node { margin: UiRect::horizontal(px(12.0)), min_height: px(20.0), ..default() }));
                 }
-                hints(panel, k, &keys(asked.hand, page, list[at].kind(&t), menu.then.is_some()));
+                hints(panel, &keys(asked.hand, page, list[at].kind(&t), menu.then.is_some()));
             });
         });
 }

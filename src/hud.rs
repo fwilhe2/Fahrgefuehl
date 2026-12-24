@@ -36,7 +36,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).init_resource::<Notes>().add_systems(Update, (visible, dial, boost, standings, times, middle, (chart, network).chain().run_if(resource_exists::<Level>), map.run_if(resource_exists::<Chart>)));
+        app.add_systems(Startup, setup).init_resource::<Notes>().add_systems(PreUpdate, fit).add_systems(Update, (visible, dial, boost, standings, times, middle, (chart, network).chain().run_if(resource_exists::<Level>), map.run_if(resource_exists::<Chart>)));
     }
 }
 
@@ -296,6 +296,18 @@ fn map_image(circuit: &Circuit, chart: &Chart) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     )
+}
+
+/// All that is written over the picture, menus and all, is as large as the
+/// window has room for: for a full screen seen from the sofa, or a small one.
+fn fit(windows: Query<&Window>, mut scale: ResMut<UiScale>) {
+    let Some(window) = windows.iter().next() else { return };
+    let fits = (window.width() / 1280.0).min(window.height() / 720.0);
+    // In steps, or every size has letters of its own.
+    let fits = ((fits * 20.0).round() / 20.0).clamp(0.4, 4.0);
+    if scale.0 != fits {
+        scale.0 = fits;
+    }
 }
 
 fn visible(game: Res<Game>, mut parts: Query<&mut Visibility, With<Hud>>) {

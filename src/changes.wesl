@@ -148,20 +148,23 @@ fn get_cascade_index(light_id: u32, view_z: f32) -> u32 {
 
 // Soft shadow edges, in the place of the Gaussian filter: a tent three texels
 // wide out of four samples instead of nine, each of which the hardware already
-// mixes from four texels.
+// mixes from four texels. In braces: the line it replaces is under an `@if`,
+// which counts for one statement only, and is left out at low quality.
 @@ embedded://bevy_pbr/render/shadow_sampling.wesl
     return sample_shadow_map_castano_thirteen(light_local, depth, array_index);
 ====
-    let size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
-    let at = light_local * size;
-    let corner = floor(at + 0.5);
-    let f = at + 0.5 - corner;
-    let near = 3.0 - 2.0 * f;
-    let far = 1.0 + 2.0 * f;
-    let low = (corner - 0.5 + (2.0 - f) / near - 1.0) / size;
-    let high = (corner - 0.5 + f / far + 1.0) / size;
-    return (near.x * near.y * sample_shadow_map_hardware(low, depth, array_index)
-        + far.x * near.y * sample_shadow_map_hardware(vec2<f32>(high.x, low.y), depth, array_index)
-        + near.x * far.y * sample_shadow_map_hardware(vec2<f32>(low.x, high.y), depth, array_index)
-        + far.x * far.y * sample_shadow_map_hardware(high, depth, array_index)) / 16.0;
+    {
+        let size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+        let at = light_local * size;
+        let corner = floor(at + 0.5);
+        let f = at + 0.5 - corner;
+        let near = 3.0 - 2.0 * f;
+        let far = 1.0 + 2.0 * f;
+        let low = (corner - 0.5 + (2.0 - f) / near - 1.0) / size;
+        let high = (corner - 0.5 + f / far + 1.0) / size;
+        return (near.x * near.y * sample_shadow_map_hardware(low, depth, array_index)
+            + far.x * near.y * sample_shadow_map_hardware(vec2<f32>(high.x, low.y), depth, array_index)
+            + near.x * far.y * sample_shadow_map_hardware(vec2<f32>(low.x, high.y), depth, array_index)
+            + far.x * far.y * sample_shadow_map_hardware(high, depth, array_index)) / 16.0;
+    }
 @@

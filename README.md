@@ -29,7 +29,17 @@ cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded dri
 
 ## Playing
 
-The menu offers:
+The menu does with the keyboard alone, the mouse alone, or a gamepad alone,
+and says at the bottom what to press on the one in use. The first page has the
+kinds of drives, and beside each how it is set; each opens a page with only
+what matters for it, on *Start*: Enter twice and one drives. Up and down
+choose a row, left and right change it. A few choices are all in sight, and a
+click takes one; for many (cities, ways) Enter or a click opens a list, where
+one types a few letters, turns the wheel, or jumps from letter to letter with
+the bumpers. Esc, B or a right click go back. The menus are drawn larger on a
+larger screen.
+
+There are:
 
 - **Race**: five rivals, 1 to 9 laps, three strengths. They drive the same
   car with the same physics, look for a way past, leave room, and draft.
@@ -49,9 +59,9 @@ The menu offers:
   Hamburg, München, Köln, Frankfurt, Stuttgart, Leipzig, Dresden and the
   others lie on them where they do on the map, with hills, valley bridges,
   tunnels, junctions and limits of the real roads. The signs count the
-  kilometres you really drive, and the map shows where you are. In the menu
-  left and right choose the way, below it the city to start from (or where
-  you stopped) and the time of day; from a way's last city it goes back.
+  kilometres you really drive, and the map shows where you are. Its page in
+  the menu has the way, the city to start from (or where you stopped), where
+  to, and the time of day; from a way's last city it goes back.
   **The day goes by**, 24 hours in 48 minutes, with dawn, dusk, stars and a
   moon, and lights in the houses and on the cars; and **the weather
   changes**: fronts move across the country, clouds gather, it rains, the
@@ -60,8 +70,8 @@ The menu offers:
   their real names, each with a way from everywhere to everywhere; and at
   some cities, and before every end, an exit to turn round. Take the lane
   on the right under the blue sign and follow the bend, 80 km/h is enough.
-  The **navigation** leads from anywhere to any city: `N` (or the menu's
-  *to*) opens the list, type a few letters, Enter. It says which exit to
+  The **navigation** leads from anywhere to any city: `N`, or X on the
+  gamepad, (or the menu's *To*) opens the list, type a few letters, Enter. It says which exit to
   take, shows the way on the map, and finds another when you miss one. The
   bot (`B`) follows it, too.
   For driving at ease
@@ -81,7 +91,7 @@ The numbers are at the top of `src/damage.rs`.
 
 **Handling**: the same car can drive four ways. `H` (or right on the
 gamepad's cross) goes to the next one at any moment, so two of them can be
-compared in the same bend; it is in the menu and the pause, too.
+compared in the same bend; it is in the menu under *Car*, and in the pause, too.
 
 | | |
 |---|---|
@@ -150,17 +160,18 @@ and run `cargo run` again.
 | Steer | A / D (arrows) | left stick |
 | Handbrake | Space | A (south) or right bumper |
 | Boost | Shift | B (east) or left bumper |
-| Back on the road, repaired | R | Y (north) or Select |
-| Pause, menu | Esc | Start |
-| Menu | arrows, Enter, mouse | D-pad or stick, A |
+| Look around: move the camera | | right stick |
+| Back on the road, repaired | R | Y (north) |
+| Pause | Esc | Start |
+| Menu: choose, take, back | arrows, Enter, Esc (or the mouse) | D-pad or stick, A, B |
 | Full screen | F11 | |
-| Camera (chase, far, hood) | C | |
+| Camera (chase, far, hood) | C | Back (Select) |
 | Jump, then dash (stadium, playground) | F, F again | X (west), again |
 | Ball camera on and off (stadium) | V | D-pad up |
 | Look back | Q (hold) | right stick (press) |
 | Force gizmos | G | |
 | Next handling | H | D-pad right |
-| Navigation: where to? (autobahn) | N | left stick (press) |
+| Navigation: where to? (autobahn) | N | X (west) |
 | Tempomat on and off (autobahn) | X | D-pad left |
 | …its speed, 60 to 250 km/h | + / − (or Page up / down) | D-pad up / down |
 | Tuning panel / telemetry | F1 / F2 | |
@@ -168,6 +179,13 @@ and run `cargo run` again.
 | Let the bot drive | B | |
 | Record a drive / replay it | F5 / F6 | |
 | Mute | M | |
+
+The gamepad is laid out for an Xbox 360 pad; others have the same buttons at
+the same places, and the menus call them by what is printed on a PlayStation's
+or Nintendo's. The bumpers do what A and B do, so in a bend the right thumb
+can stay on the camera. The camera stays where the right stick puts it while
+the car stands (also in the pause, to look at the dents) and comes back behind
+it a moment after one lets go while it drives.
 
 ## Tuning
 
@@ -262,7 +280,7 @@ far too tight at that scale.
 The roads, places, limits and junctions are © OpenStreetMap contributors,
 under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/),
 and so are the two generated files and `data/junctions.ron`. The game says so, too:
-under the map, and in the menu under *Keys and credits*. The heights are from EU-DEM (Copernicus
+under the map, and in the menu under *Credits*. The heights are from EU-DEM (Copernicus
 data and information funded by the European Union), read through
 opentopodata.org; the border is from Natural Earth (public domain).
 

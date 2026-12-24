@@ -12,20 +12,16 @@ use std::{
 };
 
 use avian3d::prelude::{Position, Rotation};
-use bevy::{
-    input::{ButtonState, InputSystems, keyboard::{Key, KeyboardInput}},
-    prelude::*,
-    ui::UiTransform,
-};
+use bevy::{prelude::*, ui::UiTransform};
 
 use crate::{
     autobahn::Road,
-    controls::{Player, read_input},
+    controls::Player,
     game::{Banner, Game, Mode},
-    hud::{Hud, UI_DIM, UI_PANEL, UI_RED},
+    hud::{Hud, UI_DIM},
     junction::{LANE, OPEN, ROOFED},
     letters,
-    route::{self, SCALE, Way},
+    route::{self, SCALE},
 };
 
 /// On which way, of [`route::ways`], going which way along it, and where.
@@ -184,7 +180,7 @@ impl Navi {
 }
 
 /// Blue, as the signs are.
-const BLUE: Color = Color::srgb(0.55, 0.78, 1.0);
+pub const BLUE: Color = Color::srgb(0.55, 0.78, 1.0);
 
 /// Looks where one is and says where to go.
 pub fn guide(time: Res<Time>, road: Res<Road>, mut navi: ResMut<Navi>, mut banner: Option<ResMut<Banner>>, car: Single<(&Position, &Rotation), With<Player>>) {
@@ -240,123 +236,13 @@ pub fn guide(time: Res<Time>, road: Res<Road>, mut navi: ResMut<Navi>, mut banne
     }
 }
 
-/// Where one picks a city.
-#[derive(Resource, Default)]
-pub struct Picker {
-    pub open: bool,
-    /// It has the keys, or had them this frame.
-    pub busy: bool,
-    typed: String,
-    at: usize,
-}
-
-impl Picker {
-    pub fn show(&mut self, now: Option<&str>) {
-        *self = Picker { open: true, ..default() };
-        self.at = now.and_then(|now| self.list().iter().position(|c| *c == Some(now))).unwrap_or(0);
-    }
-
-    /// What there is to pick from: nowhere, then the cities that fit.
-    fn list(&self) -> Vec<Option<&'static str>> {
-        if self.typed.is_empty() {
-            return std::iter::once(None).chain(cities().keys().map(|c| Some(*c))).collect();
-        }
-        let typed = self.typed.to_uppercase();
-        // Who has no umlauts on the keys writes KOLN, or KOELN.
-        let fold = |s: &str, e: &str| s.replace('Ä', &format!("A{e}")).replace('Ö', &format!("O{e}")).replace('Ü', &format!("U{e}")).replace('ß', "SS");
-        let fits = |city: &str, begins: bool| {
-            ["", "e"].map(|e| e.to_uppercase()).iter().any(|e| {
-                let (city, typed) = (fold(city, e), fold(&typed, e));
-                if begins { city.starts_with(&typed) } else { city.contains(&typed) }
-            })
-        };
-        let first: Vec<_> = cities().keys().filter(|c| fits(c, true)).collect();
-        let rest = cities().keys().filter(|c| !first.contains(c) && fits(c, false));
-        first.iter().copied().chain(rest).map(|c| Some(*c)).collect()
-    }
-}
-
-/// For systems that listen to keys.
-pub fn picking(picker: Option<Res<Picker>>) -> bool {
-    picker.is_some_and(|p| p.busy)
-}
-
 pub struct NaviPlugin;
 
 impl Plugin for NaviPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Navi>()
-            .init_resource::<Picker>()
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, pick.after(InputSystems).before(read_input))
-            .add_systems(Update, (panel, list));
-    }
-}
-
-/// `N` opens the list; what is typed there goes nowhere else.
-pub fn pick(
-    mut typed: MessageReader<KeyboardInput>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut signs: ResMut<ButtonInput<Key>>,
-    pads: Query<&Gamepad>,
-    mut game: ResMut<Game>,
-    mut picker: ResMut<Picker>,
-    mut navi: ResMut<Navi>,
-    mut clock: ResMut<Time<Virtual>>,
-    mut stick: Local<bool>,
-) {
-    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
-    if !picker.open {
-        picker.busy = false;
-        typed.clear();
-        if game.mode == Mode::Autobahn && !game.paused && !game.results && (keys.just_pressed(KeyCode::KeyN) || pad(GamepadButton::LeftThumb)) {
-            picker.show(navi.goal.as_deref());
-            picker.busy = true;
-            clock.pause();
-            keys.reset_all();
-            signs.reset_all();
-        }
-        return;
-    }
-    picker.busy = true;
-    let key = |k: KeyCode| keys.just_pressed(k);
-    let tilt = pads.iter().next().map_or(0.0, |p| p.get(GamepadAxis::LeftStickY).unwrap_or(0.0));
-    let flicked = tilt.abs() > 0.6 && !*stick;
-    *stick = tilt.abs() > 0.4;
-    let mut step = 0i32;
-    step += (key(KeyCode::ArrowDown) || pad(GamepadButton::DPadDown) || (flicked && tilt < 0.0)) as i32;
-    step -= (key(KeyCode::ArrowUp) || pad(GamepadButton::DPadUp) || (flicked && tilt > 0.0)) as i32;
-    step += 10 * ((key(KeyCode::PageDown) || pad(GamepadButton::RightTrigger)) as i32 - (key(KeyCode::PageUp) || pad(GamepadButton::LeftTrigger)) as i32);
-    let (enter, away) = (key(KeyCode::Enter) || key(KeyCode::NumpadEnter) || pad(GamepadButton::South), key(KeyCode::Escape) || pad(GamepadButton::East));
-    for event in typed.read().filter(|e| e.state == ButtonState::Pressed) {
-        match &event.logical_key {
-            Key::Character(c) if picker.typed.chars().count() < 20 && c.chars().all(|c| c.is_alphabetic() || c == '-') => {
-                picker.typed.push_str(c);
-                picker.at = 0;
-            }
-            Key::Backspace => {
-                picker.typed.pop();
-                picker.at = 0;
-            }
-            _ => {}
-        }
-    }
-    keys.reset_all();
-    signs.reset_all();
-    let list = picker.list();
-    if step != 0 && !list.is_empty() {
-        picker.at = (picker.at as i32 + step).rem_euclid(list.len() as i32) as usize;
-    }
-    if enter && let Some(goal) = list.get(picker.at) {
-        navi.go(goal.map(str::to_string));
-    }
-    if away || (enter && !list.is_empty()) {
-        picker.open = false;
-        if game.mode == Mode::Autobahn {
-            clock.unpause();
-        }
-        // The menu shows it.
-        game.set_changed();
+            .add_systems(Update, panel);
     }
 }
 
@@ -374,9 +260,6 @@ struct TowardText;
 
 #[derive(Component)]
 struct GoalText;
-
-#[derive(Component)]
-struct ListRoot;
 
 /// An arrow that points up.
 fn arrow() -> Image {
@@ -459,75 +342,10 @@ fn panel(
     put(&mut texts.p2(), all);
 }
 
-/// Draws the list of cities while one picks.
-fn list(mut commands: Commands, picker: Res<Picker>, navi: Res<Navi>, game: Res<Game>, roots: Query<Entity, With<ListRoot>>, mut drawn: Local<Option<(String, usize)>>) {
-    let now = picker.open.then(|| (picker.typed.clone(), picker.at));
-    if *drawn == now {
-        return;
-    }
-    *drawn = now;
-    for root in &roots {
-        commands.entity(root).despawn();
-    }
-    if !picker.open {
-        return;
-    }
-    const ROWS: usize = 13;
-    let all = picker.list();
-    let first = picker.at.saturating_sub(ROWS / 2).min(all.len().saturating_sub(ROWS));
-    let text = |size: f32, color: Color, words: String| (Text::new(words), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color));
-    // How far it is to the one that is picked, from here or from where the
-    // menu says.
-    let picked = all.get(picker.at).copied().flatten();
-    let from = if game.mode == Mode::Autobahn { navi.place_or(&game) } else { game.departure() };
-    let route = picked.and_then(|city| if game.mode == Mode::Autobahn && navi.place.is_some() { find(from, city) } else { find(Place { side: better(from, city)?, ..from }, city) });
-    let words = match (&route, picked) {
-        (Some(route), _) => format!("{:.0} km here, {:.0} km in the world   {}", route.far / 1000.0, real(route.far), route.via().join(" > ")),
-        (None, Some(_)) => "one is there already".into(),
-        _ => "no navigation".into(),
-    };
-    commands
-        .spawn((
-            ListRoot,
-            Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
-            GlobalZIndex(20),
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
-        ))
-        .with_children(|root| {
-            root.spawn((Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(14)), width: px(620), border_radius: BorderRadius::all(px(8)), ..default() }, BackgroundColor(UI_PANEL))).with_children(|panel| {
-                panel.spawn((text(26.0, Color::WHITE, "Where to?".into()), Node { margin: UiRect::axes(px(12), px(4)), ..default() }));
-                panel.spawn((text(19.0, BLUE, format!("{}_", picker.typed.to_uppercase())), Node { margin: UiRect::axes(px(12), px(4)), ..default() }));
-                for (k, city) in all.iter().enumerate().skip(first).take(ROWS) {
-                    let on = k == picker.at;
-                    let line = match city {
-                        Some(city) => {
-                            let mut numbers: Vec<&str> = cities()[city].iter().map(|&(way, t)| at(&route::ways()[way], t)).collect();
-                            numbers.dedup();
-                            format!("{city:<22} {}", numbers.join(" "))
-                        }
-                        None => "nowhere, just drive".into(),
-                    };
-                    panel
-                        .spawn((Node { padding: UiRect::axes(px(12), px(2)), border_radius: BorderRadius::all(px(5)), ..default() }, BackgroundColor(if on { UI_RED } else { Color::NONE })))
-                        .with_child(text(18.0, if on { Color::WHITE } else { UI_DIM }, line));
-                }
-                if all.is_empty() {
-                    panel.spawn((text(18.0, UI_DIM, "no such city on the way".into()), Node { margin: UiRect::axes(px(12), px(2)), ..default() }));
-                }
-                panel.spawn((text(15.0, Color::WHITE, words), Node { margin: UiRect { left: px(12), top: px(10), ..default() }, ..default() }));
-                panel.spawn((text(13.0, UI_DIM, "type a name     up and down: choose     Enter: go there     Esc: leave it".into()), Node { margin: UiRect { left: px(12), top: px(8), ..default() }, ..default() }));
-            });
-        });
-}
-
-fn at(w: &'static Way, t: f64) -> &'static str {
+/// The number the signs have there: some ways go by two.
+pub fn number(way: usize, t: f64) -> &'static str {
+    let w = &route::ways()[way];
     w.road(w.along(t) / 1000.0)
-}
-
-impl Navi {
-    fn place_or(&self, game: &Game) -> Place {
-        self.place.unwrap_or_else(|| game.departure())
-    }
 }
 
 #[cfg(test)]
@@ -574,14 +392,5 @@ mod tests {
             println!("{from} to {to}: {:.0} km, {}", real(route.far), route.via().join(" > "));
             assert!(route.legs.len() < 7);
         }
-    }
-
-    #[test]
-    fn one_need_not_type_umlauts() {
-        let first = |typed: &str| Picker { typed: typed.into(), ..default() }.list().first().copied().flatten();
-        for typed in ["kol", "koel", "köl", "KÖLN"] {
-            assert_eq!(first(typed), Some("KÖLN"), "{typed}");
-        }
-        assert_eq!(first("xyz"), None);
     }
 }

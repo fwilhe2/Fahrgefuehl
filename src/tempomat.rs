@@ -71,7 +71,7 @@ impl Plugin for TempomatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tempomat>()
             .add_systems(FixedUpdate, keep.after(crate::autobahn::BotDrives).before(reset_cars).before(drive).run_if(resource_exists::<Road>))
-            .add_systems(Update, set.run_if(resource_exists::<Game>.and_then(not(crate::navi::picking))));
+            .add_systems(Update, set.run_if(resource_exists::<Game>.and_then(not(crate::picker::picking))));
     }
 }
 

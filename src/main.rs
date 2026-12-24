@@ -12,6 +12,7 @@ mod controls;
 mod country;
 mod damage;
 mod game;
+mod hand;
 mod handling;
 mod hud;
 mod juice;
@@ -20,9 +21,11 @@ mod landmarks;
 mod letters;
 mod level;
 mod loading;
+mod menu;
 mod navi;
 mod particles;
 mod playground;
+mod picker;
 mod race;
 mod replay;
 mod roadside;
@@ -198,7 +201,7 @@ fn main() {
         scenery::SceneryPlugin,
         track::TrackVisuals,
         hud::HudPlugin,
-        (navi::NaviPlugin, damage::DamageLooksPlugin),
+        (navi::NaviPlugin, hand::HandPlugin, picker::PickerPlugin, damage::DamageLooksPlugin),
         loading::LoadingPlugin,
         sound::SoundPlugin,
         juice::JuicePlugin,

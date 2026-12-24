@@ -146,7 +146,7 @@ pub struct HandlingPlugin {
 
 impl Plugin for HandlingPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Base(self.base.clone())).add_systems(Update, (switch, take).chain());
+        app.insert_resource(Base(self.base.clone())).add_systems(Update, (switch.run_if(not(crate::picker::picking)), take).chain());
     }
 }
 

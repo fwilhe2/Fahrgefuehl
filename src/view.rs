@@ -1,6 +1,8 @@
 //! Where the player sees from: the chase camera; and debug gizmos.
 
 use avian3d::prelude::LinearVelocity;
+use std::f32::consts::{PI, TAU};
+
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     post_process::motion_blur::MotionBlur,
@@ -12,6 +14,7 @@ use crate::{
     car::{CarSpec, CarState},
     controls::Player,
     game::{Game, Mode},
+    picker::Picker,
     race::{COUNTDOWN, Phase, Race},
     stadium::Ball,
 };
@@ -23,7 +26,7 @@ impl Plugin for ViewPlugin {
         app.init_resource::<ViewSettings>()
             .init_resource::<Shake>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (toggles, gizmos))
+            .add_systems(Update, (toggles.run_if(not(crate::picker::picking)), gizmos))
             .add_systems(PostUpdate, chase.before(TransformSystems::Propagate));
     }
 }
@@ -93,9 +96,41 @@ pub struct Chase {
     ready: bool,
     /// So many frames without motion blur: it is somewhere else than before.
     blink: u8,
+    /// Moved by hand from where it would be, rad: round the car, and up.
+    look: Vec2,
+    /// For so long nobody has moved it, s.
+    alone: f32,
 }
 
+/// How fast the right stick moves the camera, rad/s: round, and up.
+const ROUND: Vec2 = Vec2::new(3.0, 1.6);
+/// Left alone for so long it goes back behind a car that drives, s.
+const PATIENCE: f32 = 1.4;
+
 impl Chase {
+    /// The right stick moves it round the car and up and down, and there it
+    /// stays while the car stands; behind one that drives it comes back.
+    fn look_round(&mut self, stick: Vec2, speed: f32, inside: bool, real: f32, dt: f32) {
+        let far = stick.length();
+        if far > 0.15 {
+            let turn = stick / far * ((far - 0.15) / 0.85).min(1.0).powf(1.6);
+            // To the right looks to the right, and up looks up: from below.
+            self.look -= turn * ROUND * real.min(0.05);
+            self.alone = 0.0;
+        } else {
+            self.alone += dt;
+        }
+        // The short way back.
+        self.look.x = (self.look.x + PI).rem_euclid(TAU) - PI;
+        if inside {
+            self.look = self.look.clamp(Vec2::new(-2.0, -0.6), Vec2::new(2.0, 0.6));
+        }
+        self.look.y = self.look.y.clamp(-0.6, 1.25);
+        if self.alone > PATIENCE && speed.abs() > 3.0 {
+            self.look *= (-3.5 * dt).exp();
+        }
+    }
+
     /// The world has turned under it and risen (see `autobahn`).
     pub fn turn(&mut self, by: f32, up: f32) {
         self.yaw += by;
@@ -127,10 +162,15 @@ fn toggles(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, game: Res<Gam
     if keys.just_pressed(KeyCode::KeyG) {
         settings.gizmos = !settings.gizmos;
     }
-    if keys.just_pressed(KeyCode::KeyV) || (game.mode != Mode::Autobahn && pads.iter().any(|p| p.just_pressed(GamepadButton::DPadUp))) {
+    // In a menu the same buttons are for that.
+    if game.mode == Mode::Menu || game.paused || game.results {
+        return;
+    }
+    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
+    if keys.just_pressed(KeyCode::KeyV) || (game.mode == Mode::Stadium && pad(GamepadButton::DPadUp)) {
         settings.ball = !settings.ball;
     }
-    if keys.just_pressed(KeyCode::KeyC) {
+    if keys.just_pressed(KeyCode::KeyC) || pad(GamepadButton::Select) {
         settings.camera = match settings.camera {
             CameraMode::Chase => CameraMode::Far,
             CameraMode::Far => CameraMode::Hood,
@@ -163,7 +203,7 @@ pub fn chase(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     balls: Query<&Transform, (With<Ball>, Without<Player>, Without<Chase>)>,
-    fixed: Local<Fixed>,
+    (picker, fixed): (Res<Picker>, Local<Fixed>),
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
@@ -171,11 +211,15 @@ pub fn chase(
     let back = keys.pressed(KeyCode::KeyQ) || pads.iter().any(|p| p.pressed(GamepadButton::RightThumb));
     if let Some(mut blur) = blur {
         // Looking back, the road rushing by would drag the car's colour along.
-        let shutter = if back || chase.blink > 0 { 0.0 } else { settings.motion_blur };
+        let shutter = if back || chase.blink > 0 || chase.look.length() > 0.5 { 0.0 } else { settings.motion_blur };
         chase.blink = chase.blink.saturating_sub(1);
         blur.shutter_angle = shutter;
     }
 
+    if !picker.busy {
+        let stick = pads.iter().map(|p| p.right_stick()).fold(Vec2::ZERO, |a, b| if b.length() > a.length() { b } else { a });
+        chase.look_round(stick, state.speed, settings.camera == CameraMode::Hood && game.mode != Mode::Menu, real.delta_secs(), dt);
+    }
     let forward = car_tf.rotation * Vec3::NEG_Z;
     let heading = (-forward.x).atan2(-forward.z);
     // Look partly along the direction of travel, so a drift shows the car
@@ -193,6 +237,10 @@ pub fn chase(
         chase.yaw = heading;
         chase.y = car_tf.translation.y;
         chase.ready = true;
+        // However one turned it in the menu, a drive begins behind the car.
+        if game.mode != Mode::Menu {
+            chase.look = Vec2::ZERO;
+        }
     }
     let mut delta = (target - chase.yaw) % std::f32::consts::TAU;
     if delta > std::f32::consts::PI {
@@ -210,7 +258,8 @@ pub fn chase(
     chase.push = chase.push.lerp(felt, 1.0 - (-7.0 * dt).exp());
     let push = chase.push * settings.push;
 
-    let dir = Vec3::new(-chase.yaw.sin(), 0.0, -chase.yaw.cos());
+    let yaw = chase.yaw + chase.look.x;
+    let dir = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
     let fast = (chase.speed / 75.0).clamp(0.0, 1.0);
     // Boost widens the view for as long as it burns.
     *kick += (state.boosting as i32 as f32 - *kick) * (1.0 - (-5.0 * dt).exp());
@@ -236,16 +285,20 @@ pub fn chase(
             let far = if settings.camera == CameraMode::Far { 1.6 } else { 1.0 };
             let distance = (settings.distance + chase.speed * 0.012 + 0.3 * push.x) * far;
             let follow = Vec3::new(car_pos.x, chase.y, car_pos.z);
-            let eye = follow - dir * distance + Vec3::Y * settings.height * far;
+            // Round it on a ball, and not into the ground.
+            let (up, out) = chase.look.y.sin_cos();
+            let eye = follow - dir * distance * out + Vec3::Y * (settings.height * far + distance * up).max(0.1);
             cam_tf.translation = eye;
             // A ball up in the air lifts the view.
             let lift = ball.map_or(0.0, |b| ((b.y - car_pos.y - 2.0) * 0.16).clamp(0.0, 1.8));
-            cam_tf.look_at(follow + Vec3::Y * (0.8 + lift) + dir * 2.5, Vec3::Y);
+            // Past the car, unless one looks at it from the side or from above.
+            let past = 2.5 * (1.0 - chase.look.length()).max(0.0);
+            cam_tf.look_at(follow + Vec3::Y * (0.8 + lift) + dir * past, Vec3::Y);
             cam_tf.rotate_local_z(-(0.9 * push.y).to_radians());
         }
         CameraMode::Hood => {
             cam_tf.translation = car_tf.transform_point(Vec3::new(0.0, 0.75, -0.6));
-            cam_tf.rotation = car_tf.rotation;
+            cam_tf.rotation = car_tf.rotation * Quat::from_rotation_y(chase.look.x) * Quat::from_rotation_x(-chase.look.y);
         }
     }
     // Held: a look over the shoulder.
@@ -256,10 +309,10 @@ pub fn chase(
     }
     if game.mode == Mode::Menu {
         // Slowly round the parked car, which stands right of the menu.
-        let a = real.elapsed_secs() * 0.10 + 0.6;
+        let a = real.elapsed_secs() * 0.10 + 0.6 + chase.look.x;
         let out = Vec3::new(a.sin(), 0.0, a.cos());
-        cam_tf.translation = car_pos + out * 6.0 + Vec3::Y * (0.75 + 0.35 * (a * 0.7).sin());
-        cam_tf.look_at(car_pos + Vec3::Y * 0.15 + out.cross(Vec3::Y) * 1.5, Vec3::Y);
+        cam_tf.translation = car_pos + out * 6.8 + Vec3::Y * (0.75 + 0.35 * (a * 0.7).sin() + 5.0 * chase.look.y).max(-0.2);
+        cam_tf.look_at(car_pos + Vec3::Y * 0.15 + out.cross(Vec3::Y) * 2.4, Vec3::Y);
         fov = 42.0;
         chase.ready = false;
     } else if let Phase::Countdown(left) = race.phase
@@ -315,6 +368,41 @@ fn gizmos(settings: Res<ViewSettings>, cars: Query<(&GlobalTransform, &CarSpec, 
             gizmos.arrow(contact, contact + force, color);
             let load = tf.affine().transform_vector3(Vec3::Y) * wheel.load / 10000.0;
             gizmos.line(contact, contact + load, Color::srgb(0.3, 0.5, 1.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_camera_stays_where_it_is_put_until_one_drives() {
+        let dt = 1.0 / 60.0;
+        let mut chase = Chase::default();
+        for _ in 0..30 {
+            chase.look_round(Vec2::X, 0.0, false, dt, dt);
+        }
+        // To the right is clockwise from above.
+        assert!((chase.look.x + 1.5).abs() < 0.1, "{}", chase.look);
+        let there = chase.look;
+        for _ in 0..600 {
+            chase.look_round(Vec2::ZERO, 0.0, false, dt, dt);
+        }
+        assert_eq!(chase.look, there, "the car stands");
+        for _ in 0..600 {
+            chase.look_round(Vec2::ZERO, 30.0, false, dt, dt);
+        }
+        assert!(chase.look.length() < 0.01, "it drives: {}", chase.look);
+        // A stick that does not quite come back to the middle moves nothing.
+        chase.look_round(Vec2::splat(0.08), 0.0, false, dt, dt);
+        assert!(chase.look.length() < 0.01);
+        // Not under the road, nor over the top.
+        for up in [1.0, -1.0] {
+            for _ in 0..300 {
+                chase.look_round(Vec2::new(0.0, up), 0.0, false, dt, dt);
+            }
+            assert!((-0.61..1.26).contains(&chase.look.y));
         }
     }
 }

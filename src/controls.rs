@@ -5,6 +5,12 @@
 //! all-or-nothing, so they ramp: steering comes in over a fraction of a
 //! second and returns faster. A gamepad stick gets a deadzone and a
 //! response curve.
+//!
+//! The gamepad's buttons, by where they are on an Xbox pad: the triggers
+//! are the pedals; what is needed in a bend is on the bumpers as well, so the
+//! right thumb is free for the camera (see `view`): A or RB handbrake, B or
+//! LB boost, Y back on the road, X jump, or on the autobahn the navigation,
+//! Back the next camera. The cross has what one sets while driving.
 
 use bevy::{input::InputSystems, prelude::*};
 
@@ -140,7 +146,7 @@ pub fn read_input(
         let hand = gamepad.pressed(GamepadButton::South) || gamepad.pressed(GamepadButton::RightTrigger);
         pad.handbrake = hand as i32 as f32;
         pad.boost = (gamepad.pressed(GamepadButton::East) || gamepad.pressed(GamepadButton::LeftTrigger)) as i32 as f32;
-        reset |= gamepad.just_pressed(GamepadButton::North) || gamepad.just_pressed(GamepadButton::Select);
+        reset |= gamepad.just_pressed(GamepadButton::North);
         jump |= gamepad.just_pressed(GamepadButton::West);
         pad.gamepad = pad.steer != 0.0 || pad.throttle > 0.0 || pad.brake > 0.0 || hand;
     }

@@ -12,7 +12,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{controls::Player, game::Game, handling::Style, navi::{Navi, cities}, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
+use crate::{controls::Player, game::{Game, Mode}, handling::Style, navi::{Navi, cities}, race::{Race, Skill}, route, shaders::Patched, sky::Mood, sound::Muted, tempomat::Tempomat, tracks::TRACKS};
 
 const FILE: &str = "saves/settings.ron";
 
@@ -57,13 +57,15 @@ struct Saved {
     left_hour: f32,
     hour: f32,
     style: Style,
+    /// What was driven last.
+    drive: Mode,
     /// The tempomat: whether it is on, and at how many km/h.
     tempomat: (bool, u32),
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
     }
 }
 
@@ -94,6 +96,7 @@ fn load(mut graphics: ResMut<Graphics>, mut muted: ResMut<Muted>, mut game: ResM
     graphics.fullscreen = saved.fullscreen && !scripted();
     muted.0 = saved.muted;
     game.paint = saved.paint;
+    game.last = saved.drive;
     let track = std::env::var("RACING_LEVEL").ok().unwrap_or(saved.track);
     game.track = TRACKS.iter().position(|t| t.key == track).unwrap_or(0);
     // An hour is long: the menu offers to go on.
@@ -143,6 +146,7 @@ fn keep(graphics: Res<Graphics>, muted: Res<Muted>, game: Res<Game>, race: Res<R
         left_hour: game.left_hour,
         hour: game.hour,
         style: game.style,
+        drive: game.last,
         tempomat: (tempomat.on, tempomat.kmh),
     };
     if last.is_none() {

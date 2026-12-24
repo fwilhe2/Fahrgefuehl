@@ -22,6 +22,8 @@ pub struct Track {
     pub name: &'static str,
     /// In file names.
     pub key: &'static str,
+    /// What it is like, in the menu.
+    pub words: &'static str,
     /// Points near the middle of the road: x, z and height. None for the
     /// first circuit, which has a layout of its own.
     pub points: fn() -> Vec<Vec3>,
@@ -43,6 +45,7 @@ pub const TRACKS: [Track; 5] = [
     Track {
         name: "Heimring",
         key: "heimring",
+        words: "2.6 km, a bit of everything",
         points: Vec::new,
         bed: Bed::Flat,
         bank: (0.0, 1.0),
@@ -67,6 +70,7 @@ pub const TRACKS: [Track; 5] = [
     Track {
         name: "Hochoval",
         key: "hochoval",
+        words: "2.4 km, two long straights, two banked bends",
         points: oval,
         bed: Bed::Flat,
         bank: (26.0, 1.0 / 190.0),
@@ -79,6 +83,7 @@ pub const TRACKS: [Track; 5] = [
     Track {
         name: "Bergpass",
         key: "bergpass",
+        words: "4.0 km, up the mountain and down again",
         points: pass,
         bed: Bed::Land,
         bank: (6.0, 1.0 / 60.0),
@@ -91,6 +96,7 @@ pub const TRACKS: [Track; 5] = [
     Track {
         name: "Achterbahn",
         key: "achterbahn",
+        words: "2.4 km, a figure of eight over itself",
         points: eight,
         bed: Bed::Pillars,
         bank: (24.0, 1.0 / 75.0),
@@ -103,6 +109,7 @@ pub const TRACKS: [Track; 5] = [
     Track {
         name: "Kurvenkeller",
         key: "kurvenkeller",
+        words: "1.9 km, hardly a straight in it",
         points: twisty,
         bed: Bed::Flat,
         bank: (0.0, 1.0),

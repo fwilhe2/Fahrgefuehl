@@ -162,7 +162,8 @@ and run `cargo run` again.
 | Steer | A / D (arrows) | left stick |
 | Handbrake | Space | A (south) or right bumper |
 | Boost | Shift | B (east) or left bumper |
-| Look around: move the camera | | right stick |
+| Look around: move the camera | mouse, a button held | right stick |
+| Camera nearer, farther | mouse wheel | |
 | Back on the road, repaired | R | Y (north) |
 | Pause | Esc | Start |
 | Menu: choose, take, back | arrows, Enter, Esc (or the mouse) | D-pad or stick, A, B |
@@ -186,9 +187,9 @@ and run `cargo run` again.
 The gamepad is laid out for an Xbox 360 pad; others have the same buttons at
 the same places, and the menus call them by what is printed on a PlayStation's
 or Nintendo's. The bumpers do what A and B do, so in a bend the right thumb
-can stay on the camera. The camera stays where the right stick puts it while
-the car stands (also in the pause, to look at the dents) and comes back behind
-it a moment after one lets go while it drives.
+can stay on the camera. The camera stays where the right stick or the mouse
+puts it while the car stands (also in the pause, to look at the dents) and
+comes back behind it a moment after one lets go while it drives.
 
 ## Tuning
 

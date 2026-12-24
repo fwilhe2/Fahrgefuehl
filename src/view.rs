@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     core_pipeline::tonemapping::Tonemapping,
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     post_process::motion_blur::MotionBlur,
     prelude::*,
     transform::TransformSystems,
@@ -103,22 +104,30 @@ pub struct Chase {
     look: Vec2,
     /// For so long nobody has moved it, s.
     alone: f32,
+    /// Farther away than usual by the mouse's wheel: so many times two.
+    far: f32,
 }
 
 /// How fast the right stick moves the camera, rad/s: round, and up.
 const ROUND: Vec2 = Vec2::new(3.0, 1.6);
+/// How far the mouse moves it with a button down, rad for each pixel.
+const DRAGGED: f32 = 0.005;
 /// Left alone for so long it goes back behind a car that drives, s.
 const PATIENCE: f32 = 1.4;
 
 impl Chase {
-    /// The right stick moves it round the car and up and down, and there it
-    /// stays while the car stands; behind one that drives it comes back.
-    fn look_round(&mut self, stick: Vec2, speed: f32, inside: bool, real: f32, dt: f32) {
+    /// The right stick moves it round the car and up and down, or the mouse
+    /// that is `dragged`, and there it stays while the car stands; behind one
+    /// that drives it comes back.
+    fn look_round(&mut self, stick: Vec2, dragged: Option<Vec2>, speed: f32, inside: bool, real: f32, dt: f32) {
         let far = stick.length();
         if far > 0.15 {
             let turn = stick / far * ((far - 0.15) / 0.85).min(1.0).powf(1.6);
             // To the right looks to the right, and up looks up: from below.
             self.look -= turn * ROUND * real.min(0.05);
+            self.alone = 0.0;
+        } else if let Some(by) = dragged {
+            self.look -= Vec2::new(by.x, -by.y) * DRAGGED;
             self.alone = 0.0;
         } else {
             self.alone += dt;
@@ -214,6 +223,7 @@ pub fn chase(
     pads: Query<&Gamepad>,
     balls: Query<&Transform, (With<Ball>, Without<Player>, Without<Chase>)>,
     (picker, fixed): (Res<Picker>, Local<Fixed>),
+    (buttons, mouse, wheel): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
@@ -229,7 +239,14 @@ pub fn chase(
 
     if !picker.busy {
         let stick = pads.iter().map(|p| p.right_stick()).fold(Vec2::ZERO, |a, b| if b.length() > a.length() { b } else { a });
-        chase.look_round(stick, state.speed, settings.camera == CameraMode::Hood && game.mode != Mode::Menu, real.delta_secs(), dt);
+        // In a menu the mouse is for that.
+        let free = game.mode != Mode::Menu && !game.paused && !game.results;
+        let dragged = (free && buttons.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])).then_some(mouse.delta);
+        if free {
+            let lines = wheel.delta.y * if wheel.unit == MouseScrollUnit::Pixel { 1.0 / 40.0 } else { 1.0 };
+            chase.far = (chase.far - 0.15 * lines).clamp(-0.8, 1.2);
+        }
+        chase.look_round(stick, dragged, state.speed, settings.camera == CameraMode::Hood && game.mode != Mode::Menu, real.delta_secs(), dt);
     }
     let forward = car_tf.rotation * Vec3::NEG_Z;
     let heading = (-forward.x).atan2(-forward.z);
@@ -293,7 +310,7 @@ pub fn chase(
 
     match settings.camera {
         CameraMode::Chase | CameraMode::Far => {
-            let far = if settings.camera == CameraMode::Far { 1.6 } else { 1.0 };
+            let far = if settings.camera == CameraMode::Far { 1.6 } else { 1.0 } * chase.far.exp2();
             let distance = (settings.distance + chase.speed * 0.012 + 0.3 * push.x) * far;
             let follow = Vec3::new(car_pos.x, chase.y, car_pos.z);
             // Round it on a ball, and not into the ground.
@@ -399,26 +416,29 @@ mod tests {
         let dt = 1.0 / 60.0;
         let mut chase = Chase::default();
         for _ in 0..30 {
-            chase.look_round(Vec2::X, 0.0, false, dt, dt);
+            chase.look_round(Vec2::X, None, 0.0, false, dt, dt);
         }
         // To the right is clockwise from above.
         assert!((chase.look.x + 1.5).abs() < 0.1, "{}", chase.look);
         let there = chase.look;
         for _ in 0..600 {
-            chase.look_round(Vec2::ZERO, 0.0, false, dt, dt);
+            chase.look_round(Vec2::ZERO, None, 0.0, false, dt, dt);
         }
         assert_eq!(chase.look, there, "the car stands");
         for _ in 0..600 {
-            chase.look_round(Vec2::ZERO, 30.0, false, dt, dt);
+            chase.look_round(Vec2::ZERO, None, 30.0, false, dt, dt);
         }
         assert!(chase.look.length() < 0.01, "it drives: {}", chase.look);
         // A stick that does not quite come back to the middle moves nothing.
-        chase.look_round(Vec2::splat(0.08), 0.0, false, dt, dt);
+        chase.look_round(Vec2::splat(0.08), None, 0.0, false, dt, dt);
         assert!(chase.look.length() < 0.01);
+        // The mouse to the right looks to the right, too.
+        chase.look_round(Vec2::ZERO, Some(Vec2::new(100.0, 0.0)), 30.0, false, dt, dt);
+        assert!((chase.look.x + 0.5).abs() < 0.05, "{}", chase.look);
         // Not under the road, nor over the top.
         for up in [1.0, -1.0] {
             for _ in 0..300 {
-                chase.look_round(Vec2::new(0.0, up), 0.0, false, dt, dt);
+                chase.look_round(Vec2::new(0.0, up), None, 0.0, false, dt, dt);
             }
             assert!((-0.61..1.26).contains(&chase.look.y));
         }

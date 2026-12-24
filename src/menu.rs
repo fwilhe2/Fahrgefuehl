@@ -448,7 +448,7 @@ fn controls(make: Make) -> Vec<[String; 3]> {
     [
         ["Throttle, brake and reverse", "W  S, or arrows", &format!("{rt}  {lt}")],
         ["Steer", "A  D, or arrows", "left stick"],
-        ["Look around", "", "right stick"],
+        ["Look around, nearer, farther", "mouse, wheel", "right stick"],
         ["Look back", "Q", "right stick, press"],
         ["Camera: near, far, hood", "C", select],
         ["Handbrake", "Space", &format!("{a}  or  {rb}")],

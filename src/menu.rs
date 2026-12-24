@@ -334,10 +334,6 @@ pub fn choose(
     (mut commands, players, racers): (Commands, Query<Entity, With<Player>>, Query<&Racer>),
     (windows, bot, mut here): (Query<&Window>, Res<Bot>, Local<bool>),
 ) {
-    // Who goes to another window leaves the car: that is a pause, but only
-    // once, and not with the bot at the wheel.
-    let looking = windows.iter().any(|w| w.focused);
-    *here |= looking;
     // Not through the curtain, nor when one is on the way already.
     if picker.busy || t.photo.on || wanted.0.is_some() || !curtain.is_empty() {
         return;
@@ -352,9 +348,15 @@ pub fn choose(
             menu.at = which(Page::Home.items(t.game.mode, None), Item::Open(Page::Drive(t.game.last)));
         }
     }
+    let looking = windows.iter().any(|w| w.focused);
+    if up.is_some() {
+        *here = looking;
+    }
     let Some(up) = up else {
+        // Who goes to another window leaves the car. Who was never there, or
+        // went on without looking, has a gamepad; and the bot needs nobody.
+        *here |= looking;
         if asked.pause || (*here && !looking && !bot.0) {
-            *here = looking;
             t.game.paused = true;
             clock.pause();
         }
@@ -1067,6 +1069,14 @@ mod tests {
         app.world_mut().resource_mut::<Bot>().0 = true;
         look(&mut app, false);
         assert!(!app.world().resource::<Game>().paused, "the bot drives on");
+        // From the menu into a drive with another window in front.
+        app.world_mut().resource_mut::<Bot>().0 = false;
+        app.world_mut().resource_mut::<Game>().mode = Mode::Menu;
+        app.update();
+        app.world_mut().resource_mut::<Game>().mode = Mode::Free;
+        app.update();
+        app.update();
+        assert!(!app.world().resource::<Game>().paused, "nobody was there to leave");
     }
 
     /// Through a cup, from the page to the last results; and the circuit that

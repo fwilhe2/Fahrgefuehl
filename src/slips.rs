@@ -202,6 +202,7 @@ pub fn disc(things: &mut Shape, at: Transform, limit: u32) {
     let (white, black) = (srgb(0.93, 0.93, 0.91), srgb(0.03, 0.03, 0.035));
     let disc = at * Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2));
     things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.66, 0.66, 0.04, 32, srgb(0.78, 0.04, 0.05));
+    things.round(disc * Transform::from_xyz(0.0, -0.05, 0.0), 0.66, 0.66, 0.01, 32, srgb(0.56, 0.58, 0.60));
     things.round(disc, 0.50, 0.50, 0.02, 32, white);
     things.text(at * Transform::from_xyz(0.0, 0.0, 0.035), &limit.to_string(), if limit > 99 { 0.40 } else { 0.52 }, black);
 }
@@ -229,6 +230,7 @@ pub fn signs(w: &Way, from: f64, till: f64, road: &dyn Fn(f64, f32, f32) -> Vec3
         }
         let plate = |things: &mut Shape, at: Transform, wide: f32, high: f32| {
             things.cuboid(at * Transform::from_xyz(0.0, 0.0, -0.01), Vec3::new(wide, high, 0.10), white);
+            things.back(at, wide, high, 0.07);
             things.cuboid(at * Transform::from_xyz(0.0, 0.0, 0.02), Vec3::new(wide - 0.14, high - 0.14, 0.10), blue);
         };
         let write = |things: &mut Shape, at: Transform, text: &str, high: f32, room: f32| {

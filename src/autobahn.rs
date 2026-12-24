@@ -791,6 +791,7 @@ fn bridge(w: &Way, k: i64, from: f64, road: &dyn Fn(f64, f32, f32) -> Vec3, thin
                 let wide = letters::width(&span.name, 0.7) + 1.0;
                 things.cuboid(at * Transform::from_xyz(0.0, 1.0, -0.1), Vec3::new(0.14, 4.4, 0.14), steel);
                 things.cuboid(at * Transform::from_xyz(0.0, 3.0, -0.02), Vec3::new(wide, 1.3, 0.08), blue);
+                things.back(at * Transform::from_xyz(0.0, 3.0, 0.0), wide, 1.3, 0.07);
                 things.text(at * Transform::from_xyz(0.0, 3.0, 0.035), &span.name, 0.7, white);
             }
         }
@@ -964,6 +965,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
             let text = format!("{:.1}", half.abs() as f64 / 2.0);
             things.cuboid(at * Transform::from_xyz(0.0, 0.8, -0.08), Vec3::new(0.08, 2.4, 0.08), steel);
             things.cuboid(at * Transform::from_xyz(0.0, 1.9, 0.0), Vec3::new(1.5, 0.75, 0.06), blue);
+            things.back(at * Transform::from_xyz(0.0, 1.9, 0.0), 1.5, 0.75, 0.035);
             things.text(at * Transform::from_xyz(0.0, 1.9, 0.04), &text, 0.42, white);
         }
         // Limits: where one begins or changes, and now and then in it; and
@@ -982,6 +984,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
                     continue;
                 }
                 things.round(disc * Transform::from_xyz(0.0, -0.04, 0.0), 0.62, 0.62, 0.04, 32, black);
+                things.round(disc * Transform::from_xyz(0.0, -0.05, 0.0), 0.62, 0.62, 0.01, 32, srgb(0.56, 0.58, 0.60));
                 things.round(disc, 0.585, 0.585, 0.02, 32, white);
                 for bar in 0..5 {
                     let off = (bar as f32 - 2.0) * 0.105;
@@ -1015,6 +1018,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
                 let far = (city.km - here).abs().round().max(1.0);
                 let board = facing(t, way * (4.8 + 8.8 * n as f32), 7.6, way) * Transform::from_xyz(0.0, 0.0, 0.35);
                 things.cuboid(board, Vec3::new(8.3, 3.0, 0.12), blue);
+                things.back(board, 8.3, 3.0, 0.07);
                 for (w, h, x, y) in [(8.0, 0.08, 0.0, 1.38), (8.0, 0.08, 0.0, -1.38), (0.08, 2.76, -3.98, 0.0), (0.08, 2.76, 3.98, 0.0)] {
                     things.cuboid(board * Transform::from_xyz(x, y, 0.06), Vec3::new(w, h, 0.02), white);
                 }
@@ -1066,6 +1070,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
                 things.cuboid(at * Transform::from_xyz(side * wide * 0.36, 1.6, -0.12), Vec3::new(0.16, 5.4, 0.16), steel);
             }
             things.cuboid(at * Transform::from_xyz(0.0, 3.6, -0.01), Vec3::new(wide, 1.9, 0.10), white);
+            things.back(at * Transform::from_xyz(0.0, 3.6, 0.0), wide, 1.9, 0.07);
             things.cuboid(at * Transform::from_xyz(0.0, 3.6, 0.02), Vec3::new(wide - 0.14, 1.76, 0.10), blue);
             things.text(at * Transform::from_xyz(1.1, 3.6, 0.085), name, 0.72, white);
             // Two roads that cross.
@@ -1076,6 +1081,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
             // Which road one is on, above it.
             let tab = letters::width(number, 0.55) + 0.6;
             things.cuboid(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.0), Vec3::new(tab, 0.85, 0.10), white);
+            things.back(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.0), tab, 0.85, 0.06);
             things.cuboid(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.03), Vec3::new(tab - 0.12, 0.73, 0.10), blue);
             things.text(at * Transform::from_xyz(tab / 2.0 - wide / 2.0, 5.0, 0.085), number, 0.55, white);
         }
@@ -1094,6 +1100,7 @@ fn furnish(w: &Way, k: i64, from: f64, c: &Country, road: &dyn Fn(f64, f32, f32)
             things.cuboid(at * Transform::from_xyz(side * wide * 0.36, 1.8, -0.12), Vec3::new(0.18, 6.2, 0.18), steel);
         }
         things.cuboid(at * Transform::from_xyz(0.0, 4.0, 0.0), Vec3::new(wide, 4.2, 0.10), white);
+        things.back(at * Transform::from_xyz(0.0, 4.0, 0.0), wide, 4.2, 0.06);
         things.cuboid(at * Transform::from_xyz(0.0, 4.0, 0.03), Vec3::new(wide - 0.14, 4.06, 0.10), srgb(0.02, 0.12, 0.55));
         things.text(at * Transform::from_xyz(0.0, 4.0, 0.09), name, 0.6, white);
         for star in 0..12 {

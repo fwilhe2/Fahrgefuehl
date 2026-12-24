@@ -76,6 +76,13 @@ impl Shape {
         }
     }
 
+    /// The back of a sign, `deep` behind its middle: bare metal, whatever
+    /// colour the front has.
+    pub fn back(&mut self, at: Transform, wide: f32, high: f32, deep: f32) {
+        let p = |x: f32, y: f32| at.transform_point(Vec3::new(x * wide / 2.0, y * high / 2.0, -deep));
+        self.quad([p(1.0, -1.0), p(-1.0, -1.0), p(-1.0, 1.0), p(1.0, 1.0)], srgb(0.56, 0.58, 0.60));
+    }
+
     /// A window: behind it there may be light by night. A little larger than
     /// the glass drawn there.
     pub fn pane(&mut self, at: Transform, size: Vec3) {

@@ -20,6 +20,7 @@ use crate::{
     race::{Race, Skill},
     roadside,
     shapes::{Shape, srgb},
+    sound::Booms,
     stunts::{self, Pad, PadLook},
     track::Piece,
 };
@@ -393,6 +394,7 @@ fn referee(
     game: Option<ResMut<Game>>,
     banner: Option<ResMut<Banner>>,
     particles: Option<ResMut<Particles>>,
+    booms: Option<ResMut<Booms>>,
     ball: Single<(&mut Position, &mut LinearVelocity, &mut AngularVelocity), (With<Ball>, Without<CarState>)>,
     mut cars: Query<(&mut Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut CarInput, &mut CarState, Option<&Striker>, Has<Player>)>,
 ) {
@@ -448,6 +450,9 @@ fn referee(
                 say(format!("GOAL!  {name}"), color * 0.6 + 0.4, 2.8);
                 if let Some(mut particles) = particles {
                     particles.burst(at.0, color + 0.05);
+                }
+                if let Some(mut booms) = booms {
+                    booms.bang(1.0);
                 }
                 // The bang throws everyone near off their wheels.
                 for (pos, _, mut v, _, _, mut state, ..) in &mut cars {

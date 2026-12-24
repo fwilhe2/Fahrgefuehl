@@ -548,6 +548,12 @@ impl Voice for CarVoice {
 #[derive(Resource, Default)]
 pub struct Booms(pub u32, pub f32);
 
+impl Booms {
+    pub fn bang(&mut self, loud: f32) {
+        (self.0, self.1) = (self.0 + 1, loud.clamp(0.0, 1.0));
+    }
+}
+
 #[derive(Resource)]
 struct CarSound(Arc<Mutex<Drive>>);
 

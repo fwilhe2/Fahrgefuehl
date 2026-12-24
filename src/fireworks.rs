@@ -90,8 +90,7 @@ fn show(
     show.unheard.retain_mut(|(left, loud)| {
         *left -= dt;
         if *left <= 0.0 {
-            booms.0 += 1;
-            booms.1 = *loud;
+            booms.bang(*loud);
         }
         *left > 0.0
     });

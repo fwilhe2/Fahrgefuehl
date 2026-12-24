@@ -15,6 +15,7 @@ use crate::{
     particles::Particles,
     race::Rival,
     shapes::Shape,
+    sound::Booms,
     textures::{hash, noise},
 };
 
@@ -325,10 +326,21 @@ fn staged(time: Res<Time>, mut done: Local<bool>, mut cars: Query<&mut Damage, W
 }
 
 /// Steam, smoke, flames, and the bang.
-fn smoke(time: Res<Time>, particles: Option<ResMut<Particles>>, mut blasts: ResMut<Blasts>, mut cars: Query<(Entity, &mut Damage, &GlobalTransform, &LinearVelocity, &ColliderAabb)>, mut seen: Local<Vec<(Entity, u32)>>) {
+fn smoke(
+    time: Res<Time>,
+    particles: Option<ResMut<Particles>>,
+    mut booms: Option<ResMut<Booms>>,
+    eyes: Query<&GlobalTransform, With<Camera3d>>,
+    mut blasts: ResMut<Blasts>,
+    mut cars: Query<(Entity, &mut Damage, &GlobalTransform, &LinearVelocity, &ColliderAabb)>,
+    mut seen: Local<Vec<(Entity, u32)>>,
+) {
     let Some(mut particles) = particles else { return };
     for at in blasts.0.drain(..) {
         particles.bang(at);
+        if let (Some(booms), Some(eye)) = (&mut booms, eyes.iter().next()) {
+            booms.bang(25.0 / eye.translation().distance(at).max(1.0));
+        }
     }
     let dt = time.delta_secs();
     if dt <= 0.0 {

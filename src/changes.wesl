@@ -168,3 +168,30 @@ fn get_cascade_index(light_id: u32, view_z: f32) -> u32 {
             + far.x * far.y * sample_shadow_map_hardware(high, depth, array_index)) / 16.0;
     }
 @@
+
+// Smoothed by the pictures before (see `settings.rs`), what flies about would
+// be a tenth of what it is. It leaves a mark in the alpha where it covers
+// something (see `particles.rs`): there the new picture counts. What only adds
+// light has no alpha of its own left by then.
+@@ embedded://bevy_pbr/render/pbr_functions.wesl
+        return vec4<f32>(color.rgb * color.a, 0.0);
+====
+        @if(LEAVES_A_MARK)
+        return vec4<f32>(color.rgb * color.a, color.a);
+        @if(!LEAVES_A_MARK)
+        return vec4<f32>(color.rgb * color.a, 0.0);
+@@
+
+@@ embedded://bevy_anti_alias/taa/taa.wesl
+    // Reject history when motion vectors point off screen
+====
+    current_color_factor = max(current_color_factor, saturate(2.0 - 2.0 * original_color.a));
+
+    // Reject history when motion vectors point off screen
+@@
+
+@@ embedded://bevy_anti_alias/taa/taa.wesl
+    out.view_target = vec4(current_color, original_color.a);
+====
+    out.view_target = vec4(current_color, 1.0);
+@@

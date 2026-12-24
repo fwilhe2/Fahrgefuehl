@@ -2,12 +2,13 @@
 //! quality, full screen, sound, the car's paint, the rivals.
 
 use bevy::{
-    anti_alias::fxaa::Fxaa,
+    anti_alias::taa::TemporalAntiAliasing,
     camera::{CameraUpdateSystems, Hdr},
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     light::{cascade::Cascade, CascadeShadowConfig, Cascades, DirectionalLightShadowMap, ShadowFilteringMethod, SimulationLightSystems},
     post_process::{bloom::Bloom, motion_blur::MotionBlur},
     prelude::*,
+    render::camera::{MipBias, TemporalJitter},
     window::{MonitorSelection, WindowMode},
 };
 use serde::{Deserialize, Serialize};
@@ -203,15 +204,15 @@ fn apply(
         let soft = quality != Quality::Low && patched == Some(true);
         camera.insert(if soft { ShadowFilteringMethod::Gaussian } else { ShadowFilteringMethod::Hardware2x2 });
         if quality == Quality::Low {
-            camera.insert(Fxaa::default());
+            // Seen once a pixel, thin things come and go from one picture to
+            // the next: fences, posts, signs, treetops. So each looks a little
+            // beside the last, and what one sees is many of them together.
+            // Four looks a pixel calmed little, and take a weak graphics card
+            // far longer. The depth pass is for more than that: without it,
+            // everything hidden behind something else is lit for nothing.
+            camera.remove::<(MotionBlur, Bloom)>().insert((TemporalAntiAliasing::default(), MipBias(0.0), DepthPrepass, MotionVectorPrepass));
         } else {
-            camera.remove::<Fxaa>();
-        }
-        if quality == Quality::Low {
-            // The depth pass stays: without it, everything hidden behind
-            // something else is lit for nothing.
-            camera.remove::<(MotionBlur, MotionVectorPrepass, Bloom)>().insert(DepthPrepass);
-        } else {
+            camera.remove::<(TemporalAntiAliasing, TemporalJitter, MipBias)>();
             camera.insert((MotionBlur { shutter_angle: 0.5, samples: if quality == Quality::High { 8 } else { 6 } }, Bloom { intensity: 0.05, ..Bloom::NATURAL }));
         }
     }

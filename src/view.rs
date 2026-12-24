@@ -4,6 +4,7 @@ use avian3d::prelude::LinearVelocity;
 use std::f32::consts::{PI, TAU};
 
 use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
     core_pipeline::tonemapping::Tonemapping,
     post_process::motion_blur::MotionBlur,
     prelude::*,
@@ -96,6 +97,8 @@ pub struct Chase {
     ready: bool,
     /// So many frames without motion blur: it is somewhere else than before.
     blink: u8,
+    /// Where it was a frame ago.
+    before: Option<Transform>,
     /// Moved by hand from where it would be, rad: round the car, and up.
     look: Vec2,
     /// For so long nobody has moved it, s.
@@ -129,6 +132,13 @@ impl Chase {
         if self.alone > PATIENCE && speed.abs() > 3.0 {
             self.look *= (-3.5 * dt).exp();
         }
+    }
+
+    /// Whether it is somewhere else than a frame ago, and not only further on
+    /// with the car, which has `moved` by so much.
+    fn jumped(&mut self, now: Transform, moved: Vec3) -> bool {
+        let before = self.before.replace(now);
+        before.is_none_or(|b| now.translation.distance(b.translation + moved) > 2.0 || now.rotation.angle_between(b.rotation) > 0.3)
     }
 
     /// The world has turned under it and risen (see `autobahn`).
@@ -194,7 +204,7 @@ pub fn chase(
     time: Res<Time>,
     settings: Res<ViewSettings>,
     car: Single<(&Transform, &CarState, &LinearVelocity), With<Player>>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Chase, Option<&mut MotionBlur>), (Without<Player>, Without<Ball>)>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Chase, Option<&mut MotionBlur>, Option<&mut TemporalAntiAliasing>), (Without<Player>, Without<Ball>)>,
     shake: Res<Shake>,
     real: Res<Time<Real>>,
     game: Res<Game>,
@@ -207,12 +217,13 @@ pub fn chase(
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
-    let (mut cam_tf, mut projection, mut chase, blur) = camera.into_inner();
+    let (mut cam_tf, mut projection, mut chase, blur, smooth) = camera.into_inner();
     let back = keys.pressed(KeyCode::KeyQ) || pads.iter().any(|p| p.pressed(GamepadButton::RightThumb));
+    let blink = chase.blink > 0;
+    chase.blink = chase.blink.saturating_sub(1);
     if let Some(mut blur) = blur {
         // Looking back, the road rushing by would drag the car's colour along.
-        let shutter = if back || chase.blink > 0 || chase.look.length() > 0.5 { 0.0 } else { settings.motion_blur };
-        chase.blink = chase.blink.saturating_sub(1);
+        let shutter = if back || blink || chase.look.length() > 0.5 { 0.0 } else { settings.motion_blur };
         blur.shutter_angle = shutter;
     }
 
@@ -332,6 +343,13 @@ pub fn chase(
         *cam_tf = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         fov = 62.0;
     }
+    // What the last pictures showed is not here: not a trace of it.
+    let jumped = chase.jumped(*cam_tf, velocity.0 * dt) || blink;
+    if let Some(mut smooth) = smooth
+        && jumped
+    {
+        smooth.reset = true;
+    }
     // Shake: a few incommensurate sines, so it never repeats visibly.
     let amount = (shake.trauma * shake.trauma + 0.15 * shake.buzz) * settings.shake;
     if amount > 0.0 {
@@ -404,5 +422,24 @@ mod tests {
             }
             assert!((-0.61..1.26).contains(&chase.look.y));
         }
+    }
+
+    #[test]
+    fn it_knows_when_it_is_somewhere_else() {
+        let mut chase = Chase::default();
+        let mut at = Transform::default();
+        assert!(chase.jumped(at, Vec3::ZERO), "the first picture");
+        // At 300 km/h, ten and sixty times a second.
+        for dt in [0.1, 1.0 / 60.0] {
+            let moved = Vec3::NEG_Z * 83.0 * dt;
+            at.translation += moved + Vec3::Y * 0.05;
+            at.rotate_y(0.1);
+            assert!(!chase.jumped(at, moved), "only further on");
+        }
+        at.rotate_y(PI);
+        assert!(chase.jumped(at, Vec3::ZERO), "looking back");
+        at.translation.x += 40.0;
+        assert!(chase.jumped(at, Vec3::ZERO), "back on the road");
+        assert!(!chase.jumped(at, Vec3::ZERO));
     }
 }

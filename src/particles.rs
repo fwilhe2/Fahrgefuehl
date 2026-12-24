@@ -2,7 +2,14 @@
 //! camera, all in two meshes rebuilt each frame, one mixed over the
 //! picture and one added to it.
 
-use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude::*};
+use bevy::{
+    camera::visibility::NoFrustumCulling,
+    light::NotShadowCaster,
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshPipelineKey},
+    prelude::*,
+    render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, RenderPipelineDescriptor, SpecializedMeshPipelineError},
+};
 
 use crate::{
     autobahn::Road,
@@ -75,24 +82,45 @@ pub fn turn(world: &mut World, place: impl Fn(Vec3) -> Vec3, by: Quat) {
     }
 }
 
+/// Where pictures are smoothed by the ones before (at low quality), what flies
+/// about is hardly seen: it is somewhere else each time, and doesn't say so. It
+/// leaves a mark where it is, in the picture's alpha, which nothing else needs:
+/// there the new picture counts (see `changes.wesl`).
+#[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
+struct Fresh {}
+
+type Flying = ExtendedMaterial<StandardMaterial, Fresh>;
+
+impl MaterialExtension for Fresh {
+    fn specialize(_: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        let Some(fragment) = descriptor.fragment.as_mut().filter(|_| key.mesh_key.contains(MeshPipelineKey::TEMPORAL_JITTER)) else { return Ok(()) };
+        fragment.shader_defs.push("LEAVES_A_MARK".into());
+        let added = key.mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
+        for blend in fragment.targets.iter_mut().flatten().filter_map(|t| t.blend.as_mut()) {
+            blend.alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add };
+            if added {
+                blend.color = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct ParticlePlugin;
 
 impl Plugin for ParticlePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(MaterialPlugin::<Flying>::default());
         app.add_systems(Startup, setup).add_systems(Update, equip).add_systems(PostUpdate, (emit, fly).chain().after(TransformSystems::Propagate));
     }
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<Flying>>, mut images: ResMut<Assets<Image>>) {
     let puff = images.add(puff_texture());
     let spot = images.add(spot_texture());
-    let material = |texture: Handle<Image>, mode: AlphaMode| StandardMaterial {
-        base_color_texture: Some(texture),
-        alpha_mode: mode,
-        unlit: true,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
+    let material = |texture: Handle<Image>, mode: AlphaMode| Flying {
+        base: StandardMaterial { base_color_texture: Some(texture), alpha_mode: mode, unlit: true, double_sided: true, cull_mode: None, ..default() },
+        extension: Fresh {},
     };
     let (smoke, glow) = (meshes.add(empty()), meshes.add(empty()));
     for (mesh, material) in [(smoke.clone(), material(puff, AlphaMode::Blend)), (glow.clone(), material(spot, AlphaMode::Add))] {

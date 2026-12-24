@@ -77,7 +77,9 @@ There are:
   For driving at ease
   there is a **tempomat**: it keeps the speed you set, or the limit where
   that is lower, and slows down before the sign. The brake makes it wait,
-  the throttle makes it go on. It does not brake for the cars ahead.
+  the throttle makes it go on. It does not brake for the cars ahead: `L`
+  flashes at them, and whoever is slow in the left lane goes aside when there
+  is room.
 
 In the stadium and the playground the car can jump, and dash in the air.
 
@@ -172,6 +174,7 @@ and run `cargo run` again.
 | Force gizmos | G | |
 | Next handling | H | D-pad right |
 | Navigation: where to? (autobahn) | N | X (west) |
+| Flash the headlights: let me by (autobahn) | L | left stick (press) |
 | Tempomat on and off (autobahn) | X | D-pad left |
 | …its speed, 60 to 250 km/h | + / − (or Page up / down) | D-pad up / down |
 | Tuning panel / telemetry | F1 / F2 | |

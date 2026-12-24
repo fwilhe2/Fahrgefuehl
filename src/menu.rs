@@ -457,6 +457,7 @@ fn controls(make: Make) -> Vec<[String; 3]> {
         ["Next handling", "H", "D-pad right"],
         ["Pause", "Esc", start],
         ["Autobahn: navigation", "N", x],
+        ["Autobahn: flash, let me by", "L", "left stick, press"],
         ["Autobahn: tempomat", "X", "D-pad left"],
         ["… faster, slower", "+  −", "D-pad up, down"],
         ["Stadium, playground: jump, then dash", "F", x],

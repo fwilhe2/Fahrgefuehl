@@ -56,7 +56,7 @@ impl Recording {
         // A reset happens on its own step only.
         let reset = reset > 0.5 && self.inputs[at - 1].0 == step;
         let boost = self.boosts.partition_point(|(s, _)| *s <= step).checked_sub(1).is_some_and(|k| self.boosts[k].1) as i32 as f32;
-        Some(CarInput { throttle, brake, steer, handbrake, boost, calm: false, reset, jump: false })
+        Some(CarInput { throttle, brake, steer, handbrake, boost, calm: false, reset, jump: false, flash: false })
     }
 
     fn push(&mut self, input: &CarInput) {

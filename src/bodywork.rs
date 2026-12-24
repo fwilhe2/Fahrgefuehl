@@ -14,7 +14,7 @@ use std::{
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
-    car::{CarSpec, CarState},
+    car::{CarInput, CarSpec, CarState},
     controls::Player,
     damage::Damage,
     shapes::{Shape, srgb},
@@ -93,25 +93,28 @@ struct Shell {
 fn headlights(
     mut commands: Commands,
     weather: Res<Weather>,
-    cars: Query<Entity, With<Player>>,
+    time: Res<Time>,
+    cars: Query<(Entity, &CarInput), With<Player>>,
     damages: Query<&Damage>,
     mut beams: Query<(&ChildOf, &Beam, &mut SpotLight)>,
 ) {
-    let lumens = weather.beam();
+    // Flashed, they are seen by day, too.
+    let on = (time.elapsed_secs() * 3.2).fract() < 0.55;
     for (parent, Beam(side), mut light) in &mut beams {
+        let lumens = if on && cars.get(parent.0).is_ok_and(|(_, input)| input.flash) { weather.beam().max(12_000_000.0) * 2.5 } else { weather.beam() };
         let broken = damages.get(parent.0).is_ok_and(|d| !d.lamp(FRONT_LAMP * Vec3::new(*side, 1.0, 1.0)));
         let lumens = if broken { 0.0 } else { lumens };
         if light.intensity != lumens {
             light.intensity = lumens;
         }
     }
-    for car in &cars {
+    for (car, _) in &cars {
         if beams.iter().any(|(parent, ..)| parent.0 == car) {
             continue;
         }
         for side in [-1.0f32, 1.0] {
             let at = Transform::from_xyz(side * 0.66, 0.05, -2.25).looking_to(Vec3::new(side * 0.05, -0.042, -1.0), Vec3::Y);
-            let light = SpotLight { color: Color::srgb(1.0, 0.96, 0.88), intensity: lumens, range: 60.0, outer_angle: 0.24, inner_angle: 0.0, shadow_maps_enabled: false, ..default() };
+            let light = SpotLight { color: Color::srgb(1.0, 0.96, 0.88), intensity: weather.beam(), range: 60.0, outer_angle: 0.24, inner_angle: 0.0, shadow_maps_enabled: false, ..default() };
             commands.spawn((Beam(side), light, at, ChildOf(car)));
         }
     }

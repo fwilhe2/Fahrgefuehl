@@ -411,6 +411,8 @@ pub struct CarInput {
     pub reset: bool,
     /// Jump, where that is allowed (see `stunts`); cleared once done.
     pub jump: bool,
+    /// Flash the headlights: let me by.
+    pub flash: bool,
 }
 
 /// The road's grip against a dry one's; without it, dry.

@@ -1656,6 +1656,9 @@ fn vehicle(shape: &mut Shape, at: Transform, kind: Kind, color: Vec3) {
 const WITH: usize = 24;
 const AGAINST: usize = 16;
 
+/// So far ahead the headlights are seen in the mirror, m.
+const FLASHED: f32 = 110.0;
+
 /// Someone else on the road.
 #[derive(Component)]
 struct Traffic {
@@ -1670,6 +1673,8 @@ struct Traffic {
     wish: f32,
     /// Since it last changed lanes, s.
     since: f32,
+    /// So long yet it wants to let somebody by who flashed at it, s.
+    asked: f32,
     /// The velocity it was last given: any other means it was hit.
     given: Option<Vec3>,
     wrecked: bool,
@@ -1970,7 +1975,7 @@ fn populate(
             let pose = traffic_pose(&road, at, way, LANES[lane], size.y);
             let mut car = commands.spawn((
                 Part,
-                Traffic { kind, way, t: at, u: LANES[lane], lane, speed: wish, wish, since: 0.0, given: None, wrecked: false, ahead: off > 0.0 },
+                Traffic { kind, way, t: at, u: LANES[lane], lane, speed: wish, wish, since: 0.0, asked: 0.0, given: None, wrecked: false, ahead: off > 0.0 },
                 RigidBody::Dynamic,
                 Collider::cuboid(size.x, size.y, size.z),
                 Mass(kind.mass()),
@@ -2002,13 +2007,13 @@ fn traffic_pose(road: &Road, t: f64, way: f32, u: f32, high: f32) -> Transform {
 }
 
 /// Drives the others: each keeps its distance, changes lanes to get past,
-/// goes back to the right, and lets the player by.
+/// goes back to the right, and lets the player by; sooner when flashed at.
 fn traffic(
     time: Res<Time>,
     (road, weather): (Res<Road>, Option<Res<Weather>>),
     mut trip: ResMut<Trip>,
     mut banner: Option<ResMut<Banner>>,
-    mut player: Single<(&Position, &LinearVelocity, &mut CarState), (With<Player>, Without<Traffic>)>,
+    mut player: Single<(&Position, &LinearVelocity, &mut CarState, &CarInput), (With<Player>, Without<Traffic>)>,
     mut others: Query<(Entity, &mut Traffic, &Position, &mut Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut GravityScale)>,
     mut commands: Commands,
 ) {
@@ -2101,6 +2106,9 @@ fn traffic(
             car.u = u * car.way;
             car.speed = velocity.0.dot(w.forward(t).as_vec3()) * car.way;
         }
+        // The one in front in the same lane has seen it, and those before it.
+        let before = (car.t - my_t) as f32 * car.way;
+        car.asked = if player.3.flash && my_speed * car.way > 5.0 && (0.0..FLASHED).contains(&before) && (car.u * car.way - my_u).abs() < 2.0 { 5.0 } else { (car.asked - dt).max(0.0) };
         let half = car.kind.size().z / 2.0;
         seen.push(Seen { entity: Some(entity), t: car.t, u: car.u * car.way, to: if car.wrecked { car.u } else { LANES[car.lane] } * car.way, speed: car.speed * car.way, half });
         // Behind something big the air is thinner.
@@ -2166,13 +2174,15 @@ fn traffic(
         }
         let leftmost = if car.kind == Kind::Truck { 1 } else { 0 };
         let settled = (car.u - LANES[car.lane]).abs() < 0.2;
-        if settled && car.since > 1.2 && car.lane > leftmost && front.0 < 14.0 + 2.0 * car.speed && front.1 < car.wish - 1.5 && free(LANES[car.lane - 1], 18.0 + 0.6 * car.speed) {
+        if settled && car.asked == 0.0 && car.since > 1.2 && car.lane > leftmost && front.0 < 14.0 + 2.0 * car.speed && front.1 < car.wish - 1.5 && free(LANES[car.lane - 1], 18.0 + 0.6 * car.speed) {
             car.lane -= 1;
             car.since = 0.0;
         } else if settled && car.lane < 2 {
             // Keep right; and sooner with someone pushing from behind.
             let pushed = rear.0 < 45.0 && rear.1 > car.speed + 2.0;
-            let (rest, room) = if pushed { (0.6, 8.0 + 0.3 * car.speed) } else { (4.0, 40.0 + 2.6 * car.speed) };
+            let (rest, room) = if car.asked > 0.0 {
+                (0.3, 5.0 + 0.2 * car.speed)
+            } else if pushed { (0.6, 8.0 + 0.3 * car.speed) } else { (4.0, 40.0 + 2.6 * car.speed) };
             if car.since > rest && free(LANES[car.lane + 1], room) {
                 car.lane += 1;
                 car.since = 0.0;
@@ -2622,6 +2632,46 @@ mod tests {
     }
 
     /// Without the player's doing nobody crashes, in the plain or in the hills.
+    /// Somebody slow in the left lane goes aside for the headlights, long
+    /// before going back to the right by itself.
+    #[test]
+    fn flashing_clears_the_lane() {
+        let after = |flash: bool| {
+            let (mut app, me) = app(false);
+            for _ in 0..PHYSICS_HZ as usize {
+                app.update();
+            }
+            let w = first();
+            let all: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<Traffic>>().iter(app.world()).collect();
+            let (slow, rest) = all.split_first().unwrap();
+            for other in rest {
+                app.world_mut().despawn(*other);
+            }
+            let here = {
+                let road = app.world().resource::<Road>();
+                locate(w, road.world(app.world().get::<Position>(me).unwrap().0)).0
+            };
+            let place = traffic_pose(app.world().resource::<Road>(), here, 1.0, LANES[0], 1.2);
+            (app.world_mut().get_mut::<Position>(me).unwrap().0, app.world_mut().get_mut::<Rotation>(me).unwrap().0) = (place.translation, place.rotation);
+            {
+                let mut car = app.world_mut().get_mut::<Traffic>(*slow).unwrap();
+                *car = Traffic { kind: car.kind, way: 1.0, t: here + 50.0, u: LANES[0], lane: 0, speed: 27.0, wish: 27.0, since: 0.0, asked: 0.0, given: None, wrecked: false, ahead: true };
+            }
+            for step in 0..(8.0 * PHYSICS_HZ) as usize {
+                app.world_mut().get_mut::<LinearVelocity>(me).unwrap().0 = place.rotation * Vec3::NEG_Z * 27.0;
+                app.world_mut().get_mut::<CarInput>(me).unwrap().flash = flash;
+                app.update();
+                if app.world().get::<Traffic>(*slow).unwrap().lane > 0 {
+                    return step as f64 / PHYSICS_HZ;
+                }
+            }
+            8.0
+        };
+        let (asked, by_itself) = (after(true), after(false));
+        println!("it goes aside after {asked:.1} s, by itself after {by_itself:.1} s");
+        assert!(asked < 1.0 && by_itself > 3.0);
+    }
+
     #[test]
     fn traffic_flows() {
         for (w, km) in [(first(), 0.0), (first(), 93.0), (by_key("a2"), 12.0), (by_key("a3"), 14.0), (by_key("a9"), 96.0)] {

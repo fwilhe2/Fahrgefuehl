@@ -10,7 +10,7 @@
 //! are the pedals; what is needed in a bend is on the bumpers as well, so the
 //! right thumb is free for the camera (see `view`): A or RB handbrake, B or
 //! LB boost, Y back on the road, X jump, or on the autobahn the navigation,
-//! Back the next camera. The cross has what one sets while driving.
+//! Back the next camera, the left stick pressed flashes the headlights. The cross has what one sets while driving.
 
 use bevy::{input::InputSystems, prelude::*};
 
@@ -26,6 +26,8 @@ pub struct Controls {
     pub boost: f32,
     pub reset: bool,
     pub jump: bool,
+    /// The headlights flash as long as it is held.
+    pub flash: bool,
     pub gamepad: bool,
 }
 
@@ -128,6 +130,7 @@ pub fn read_input(
     let handbrake = keys.pressed(KeyCode::Space) as i32 as f32;
     let mut reset = keys.just_pressed(KeyCode::KeyR);
     let mut jump = keys.just_pressed(KeyCode::KeyF);
+    let mut flash = keys.pressed(KeyCode::KeyL);
     if keys.just_pressed(KeyCode::KeyB) {
         bot.0 = !bot.0;
     }
@@ -148,6 +151,7 @@ pub fn read_input(
         pad.boost = (gamepad.pressed(GamepadButton::East) || gamepad.pressed(GamepadButton::LeftTrigger)) as i32 as f32;
         reset |= gamepad.just_pressed(GamepadButton::North);
         jump |= gamepad.just_pressed(GamepadButton::West);
+        flash |= gamepad.pressed(GamepadButton::LeftThumb);
         pad.gamepad = pad.steer != 0.0 || pad.throttle > 0.0 || pad.brake > 0.0 || hand;
     }
 
@@ -160,10 +164,11 @@ pub fn read_input(
         boost: held(KeyCode::ShiftLeft, KeyCode::ShiftRight).max(pad.boost),
         reset: controls.reset || reset,
         jump: controls.jump || jump,
+        flash,
         gamepad: if pad.gamepad { true } else if keyboard_used { false } else { controls.gamepad },
     };
     if let Some(auto) = autopilot.0 {
-        *controls = Controls { reset: controls.reset, jump: controls.jump, gamepad: false, ..auto };
+        *controls = Controls { reset: controls.reset, jump: controls.jump, flash, gamepad: false, ..auto };
     }
 }
 
@@ -177,6 +182,7 @@ fn hand_over(mut controls: ResMut<Controls>, mut cars: Query<&mut CarInput, With
         input.calm = false;
         input.reset |= controls.reset;
         input.jump |= controls.jump;
+        input.flash = controls.flash;
     }
     controls.reset = false;
     controls.jump = false;

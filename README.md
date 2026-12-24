@@ -2,7 +2,7 @@
 
 A proof of concept for arcade-sim driving that feels good (see `POC.md`):
 Bevy 0.20, avian3d for rigid bodies and collisions, our own ray-cast car
-model on top. Keyboard and gamepad.
+model on top. Keyboard, mouse and gamepad.
 
 ```sh
 cargo run                         # play; loads presets/sports.ron (optimised as it is, no --release needed)
@@ -27,6 +27,8 @@ cargo run -- bench-replay replays/drift-demo.ron [preset.ron]   # a recorded dri
 |---|---|
 | ![Sunset](docs/sunset.jpg) | ![Rain](docs/rain.jpg) |
 
+![A race at night](docs/night.jpg)
+
 ## Playing
 
 The menu does with the keyboard alone, the mouse alone, or a gamepad alone,
@@ -45,7 +47,8 @@ There are:
 - **Race**: five rivals, 1 to 9 laps, three strengths. They drive the same
   car with the same physics, look for a way past, leave room, and draft.
   A **cup** is one race on each of the five tracks, with points for every
-  place: 10, 7, 5, 3, 2 and 1. Who wins gets fireworks.
+  place: 10, 7, 5, 3, 2 and 1. Who wins gets fireworks,
+  and the results come with cameras beside the road, as on television.
 - **Time trial**: alone against the clock and the ghost of your best lap,
   which is kept in `saves/`.
 - **Free drive**: the circuit alone; on the Heimring `T` switches to the

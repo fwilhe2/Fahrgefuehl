@@ -14,6 +14,7 @@ use bevy::{
 
 use crate::{
     car::{CarSpec, CarState},
+    circuit::{Circuit, WIDTH},
     controls::Player,
     game::{Game, Mode},
     photo::Photo,
@@ -107,6 +108,22 @@ pub struct Chase {
     alone: f32,
     /// Farther away than usual by the mouse's wheel: so many times two.
     far: f32,
+    /// Which camera beside the road it is, after a race.
+    spot: Option<usize>,
+}
+
+/// Metres from one camera beside the road to the next, about.
+const SPOTS: f32 = 130.0;
+
+/// After a race one sees it as on television: cameras hang over the edge of the
+/// road, and each has the car from a good way before it until it is past.
+/// Which one, for a car so many metres past the line, and where it is.
+fn beside(circuit: &Circuit, metres: f32) -> (usize, Vec3) {
+    let count = (circuit.length / SPOTS).round();
+    let apart = circuit.length / count;
+    let k = ((metres + 0.38 * apart).rem_euclid(circuit.length) / apart).min(count - 1.0) as usize;
+    let side = if k.is_multiple_of(2) { -1.0 } else { 1.0 };
+    (k, circuit.at_line((k as f32 + 0.31) * apart).across(side * (WIDTH / 2.0 - 0.6), 4.0))
 }
 
 /// How fast the right stick moves the camera, rad/s: round, and up.
@@ -223,13 +240,19 @@ pub fn chase(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     balls: Query<&Transform, (With<Ball>, Without<Player>, Without<Chase>)>,
-    (picker, photo, fixed): (Res<Picker>, Res<Photo>, Local<Fixed>),
+    (picker, photo, fixed, circuit): (Res<Picker>, Res<Photo>, Local<Fixed>, Option<Res<Circuit>>),
     (buttons, mouse, wheel): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>),
 ) {
     let dt = time.delta_secs();
     let (car_tf, state, velocity) = *car;
     let (mut cam_tf, mut projection, mut chase, blur, smooth) = camera.into_inner();
     let back = keys.pressed(KeyCode::KeyQ) || pads.iter().any(|p| p.pressed(GamepadButton::RightThumb));
+    let seen = circuit.filter(|_| game.mode == Mode::Race && game.results).map(|c| beside(&c, c.from_line(c.nearest(car_tf.translation, None).0)));
+    if chase.spot != seen.map(|s| s.0) {
+        // From one camera to the next.
+        chase.spot = seen.map(|s| s.0);
+        chase.blink = 2;
+    }
     let blink = chase.blink > 0;
     chase.blink = chase.blink.saturating_sub(1);
     if let Some(mut blur) = blur {
@@ -366,13 +389,24 @@ pub fn chase(
         let look = car_pos.lerp(ahead, ((t - 0.8) * 5.0).clamp(0.0, 1.0));
         cam_tf.look_at(look + Vec3::Y * 0.4 * (1.0 - t), Vec3::Y);
     }
+    let mut moved = velocity.0 * dt;
+    if let Some((_, eye)) = seen {
+        let to = car_pos + Vec3::Y * 0.3 - eye;
+        // As large wherever it is, within reason.
+        fov = (2.0 * (4.6 / to.length()).atan()).to_degrees().clamp(11.0, 58.0);
+        *cam_tf = Transform::from_translation(eye).looking_to(to, Vec3::Y);
+        // Beside the results, not behind them.
+        let wide = if let Projection::Perspective(p) = &*projection { p.aspect_ratio } else { 1.0 };
+        cam_tf.rotate_local_y(-(0.55 * wide * (fov.to_radians() / 2.0).tan()).atan());
+        moved = Vec3::ZERO;
+    }
     if let Some((eye, look)) = fixed.0 {
         let (eye, look) = look.map_or_else(|| (car_tf.transform_point(eye), car_pos), |look| (eye, look));
         *cam_tf = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         fov = 62.0;
     }
     // What the last pictures showed is not here: not a trace of it.
-    let jumped = chase.jumped(*cam_tf, velocity.0 * dt) || blink;
+    let jumped = chase.jumped(*cam_tf, moved) || blink;
     if let Some(mut smooth) = smooth
         && jumped
     {
@@ -421,6 +455,7 @@ fn gizmos(settings: Res<ViewSettings>, cars: Query<(&GlobalTransform, &CarSpec, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tracks::TRACKS;
 
     #[test]
     fn the_camera_stays_where_it_is_put_until_one_drives() {
@@ -452,6 +487,24 @@ mod tests {
                 chase.look_round(Vec2::new(0.0, up), None, 0.0, false, dt, dt);
             }
             assert!((-0.61..1.26).contains(&chase.look.y));
+        }
+    }
+
+    /// Round every circuit, by one camera after the other: each sees the car
+    /// from not too far, and hangs over the road, not in it.
+    #[test]
+    fn the_cameras_beside_the_road_have_the_car() {
+        for track in &TRACKS {
+            let circuit = Circuit::of(track);
+            let mut last = 0;
+            for metres in 0..circuit.length as usize {
+                let car = circuit.at_line(metres as f32).across(0.0, 0.5);
+                let (k, eye) = beside(&circuit, metres as f32);
+                assert!((3.0..105.0).contains(&eye.distance(car)), "{}: {} m from it at {metres}", track.name, eye.distance(car));
+                assert!(k == last || k == last + 1 || k == 0, "{}: from {last} to {k}", track.name);
+                last = k;
+            }
+            assert!(last == 0 && circuit.length / SPOTS > 10.0);
         }
     }
 

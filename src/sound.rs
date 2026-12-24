@@ -19,10 +19,12 @@ use bevy::{
 };
 
 use crate::{
+    autobahn::Road,
     car::{CarSpec, CarState},
     controls::Player,
     game::{Game, Mode},
     race::{Phase, Race, Rival},
+    weather::Weather,
 };
 
 /// Samples a second.
@@ -248,6 +250,11 @@ pub struct Drive {
     /// Bangs far off so far, and how loud the last one was.
     pub booms: u32,
     pub boom: f32,
+    /// How hard it rains and how wet the road is, 0 to 1; and whether there is
+    /// a roof over it all: a tunnel.
+    pub rain: f32,
+    pub wet: f32,
+    pub roofed: bool,
     /// From the tuning panel.
     pub pitch: f32,
     pub volume: f32,
@@ -320,8 +327,23 @@ struct CarVoice {
     booms: u32,
     boom: f32,
     boom_filter: Biquad,
+    // Rain, single drops in it, and the tyres on the wet road.
+    rain: Glide,
+    rain_filter: [Biquad; 2],
+    drop: f32,
+    drop_filter: Biquad,
+    wet: Glide,
+    wet_filter: [Biquad; 2],
+    // What comes back from a tunnel's walls, for each ear.
+    roofed: Glide,
+    echo: [Vec<f32>; 2],
+    late: [f32; 2],
     volume: Glide,
 }
+
+/// How loud rain and spray are beside the engine.
+const RAIN: f32 = 0.38;
+const SPRAY: f32 = 0.45;
 
 impl CarVoice {
     fn new(shared: Arc<Mutex<Drive>>) -> Self {
@@ -369,6 +391,15 @@ impl CarVoice {
             booms: 0,
             boom: 0.0,
             boom_filter: Biquad::lowpass(130.0, 0.8),
+            rain: Glide::new(0.0, 0.5),
+            rain_filter: [Biquad::bandpass(900.0, 0.6), Biquad::lowpass(1700.0, 0.7)],
+            drop: 0.0,
+            drop_filter: Biquad::bandpass(900.0, 1.6),
+            wet: Glide::new(0.0, 0.5),
+            wet_filter: [Biquad::bandpass(800.0, 0.6), Biquad::lowpass(2000.0, 0.7)],
+            roofed: Glide::new(0.0, 0.12),
+            echo: [0.061, 0.083].map(|seconds: f32| vec![0.0; (seconds * RATE) as usize]),
+            late: [0.0; 2],
             volume: Glide::new(0.0, 0.08),
         }
     }
@@ -389,6 +420,9 @@ impl CarVoice {
         self.side.send(d.side);
         self.near_rpm.send(d.near_rpm.max(600.0));
         self.volume.send(d.volume.clamp(0.0, 2.0));
+        self.rain.send(if d.roofed { 0.0 } else { d.rain });
+        self.wet.send(d.wet);
+        self.roofed.send(d.roofed as i32 as f32);
         self.near_tone.retune(Biquad::lowpass(120.0 + 190.0 * d.near_throttle, 0.7));
         if d.beeps != self.beeps {
             self.beeps = d.beeps;
@@ -483,9 +517,30 @@ impl Voice for CarVoice {
         self.boom *= 0.99992;
         let boom = self.boom_filter.run(self.noise.white()) * self.boom * self.boom * 2.4;
 
+        // Rain on the car: a soft rustle, and now and then one hears a drop.
+        let falls = self.rain.step();
+        self.drop *= 0.990;
+        if self.noise.unit() < 0.0011 * falls {
+            self.drop = 0.3 + 0.7 * self.noise.unit();
+        }
+        let rustle = self.rain_filter[0].run(self.noise.white());
+        let rain = self.rain_filter[1].run(rustle) * falls * RAIN + self.drop_filter.run(self.noise.white() * self.drop) * 0.30;
+        let hiss = self.wet_filter[0].run(self.noise.white());
+        let spray = self.wet_filter[1].run(hiss) * self.wet.step() * (speed / 35.0).min(1.3) * SPRAY;
+
         let volume = self.volume.step();
-        let own = engine + pop + squeal + wind + road + thump + crunch + scrape + rush + beep + boom;
-        [soften(volume * (own + other * (1.0 - side))), soften(volume * (own + other * (1.0 + side)))]
+        let own = engine + pop + squeal + wind + road + thump + crunch + scrape + rush + beep + boom + rain + spray;
+        let inside = self.roofed.step();
+        let at = self.count as usize;
+        let mut ears = [own + other * (1.0 - side), own + other * (1.0 + side)];
+        for ((ear, echo), late) in ears.iter_mut().zip(&mut self.echo).zip(&mut self.late) {
+            // Each time round a little darker, and half as loud.
+            let slot = at % echo.len();
+            *late += (echo[slot] - *late) * 0.30;
+            echo[slot] = *ear * inside + *late * 0.52;
+            *ear += *late * 0.75;
+        }
+        ears.map(|ear| soften(volume * ear))
     }
 }
 
@@ -540,6 +595,7 @@ fn follow(
     car: Single<(&CarSpec, &CarState, &GlobalTransform), With<Player>>,
     others: Query<(&CarState, &GlobalTransform), Or<(With<Rival>, With<crate::stadium::Striker>)>>,
     booms: Res<Booms>,
+    (weather, road): (Res<Weather>, Option<Res<Road>>),
     mut beeps: Local<(u32, u32)>,
 ) {
     let (spec, state, transform) = *car;
@@ -585,6 +641,9 @@ fn follow(
             go: number == 0,
             booms: booms.0,
             boom: booms.1,
+            rain: weather.rain,
+            wet: weather.wet,
+            roofed: road.and_then(|r| r.roof(here)).is_some_and(|r| r.covers(here)),
         };
     }
 }
@@ -651,6 +710,9 @@ mod tests {
             go: true,
             booms: 1,
             boom: 1.0,
+            rain: 1.0,
+            wet: 1.0,
+            roofed: true,
             pitch: 1.0,
             volume: 1.0,
         }));
@@ -731,6 +793,39 @@ mod pitch {
         }
     }
 
+    /// Rain is there but not in the way, and a tunnel makes everything louder
+    /// and rings on when one is out of it.
+    #[test]
+    fn rain_rustles_and_a_tunnel_echoes() {
+        let driving = Drive { rpm: 5000.0, redline: 7600.0, throttle: 1.0, speed: 40.0, pitch: 1.0, volume: 0.6, ..default() };
+        let still = Drive { rpm: 1.0, throttle: 0.0, speed: 0.0, ..driving };
+        let (own, _) = listen(driving, 1.5, 1500.0);
+        let (idle, _) = listen(still, 1.5, 1500.0);
+        let (rain, high) = listen(Drive { rain: 1.0, ..still }, 1.5, 4000.0);
+        let (wet, _) = listen(Drive { rain: 1.0, wet: 1.0, ..driving }, 1.5, 1500.0);
+        println!("engine {own:.3}, idle {idle:.3}; rain alone {rain:.3}, {:.0}% above 4 kHz; driving in it {wet:.3}", high * 100.0);
+        assert!(rain > 1.6 * idle && rain < 0.35 * own && high < 0.25, "{rain} {high}");
+        assert!(wet > own && wet < 1.3 * own, "{wet} against {own}");
+        let [dry, rained] = [0.0, 1.0].map(|rain| listen(Drive { rain, roofed: true, ..still }, 1.5, 1500.0).0);
+        assert!((dry - rained).abs() < 1e-3, "it rains in the tunnel: {rained}, not {dry}");
+        let (inside, _) = listen(Drive { roofed: true, ..driving }, 1.5, 1500.0);
+        println!("in a tunnel {inside:.3}");
+        assert!(inside > 1.08 * own && inside < 1.7 * own, "{inside} against {own}");
+        // Out of it, and the engine cut: what is left dies away.
+        let shared = Arc::new(Mutex::new(Drive { roofed: true, ..driving }));
+        let mut voice = CarVoice::new(shared.clone());
+        for _ in 0..RATE as usize {
+            voice.frame();
+        }
+        let late = |voice: &CarVoice| voice.echo.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+        let before = late(&voice);
+        *shared.lock().unwrap() = still;
+        for _ in 0..(1.5 * RATE) as usize {
+            voice.frame();
+        }
+        assert!(before > 0.05 && late(&voice) < 0.02 * before, "{before} {}", late(&voice));
+    }
+
     #[test]
     fn a_pause_is_silent() {
         let drive = Drive { rpm: 900.0, redline: 7600.0, near: 1.0, near_rpm: 3000.0, pitch: 1.0, volume: 0.0, ..default() };
@@ -751,6 +846,7 @@ mod pitch {
 #[cfg(test)]
 mod following {
     use super::*;
+    use crate::sky::Mood;
 
     fn revving(rpm: f32) -> CarState {
         let mut state = CarState::default();
@@ -765,6 +861,7 @@ mod following {
             .insert_resource(CarSound(shared.clone()))
             .init_resource::<SoundSettings>()
             .init_resource::<Booms>()
+            .insert_resource(Weather::still(Mood::Afternoon))
             .init_resource::<Race>()
             .insert_resource(Game { mode: Mode::Race, ..default() })
             .add_systems(Update, follow);

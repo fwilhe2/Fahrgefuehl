@@ -25,6 +25,7 @@ use crate::{
     route::{self, Way},
     replay::Tape,
     score::{Drifts, Ghost, Ghosts},
+    tracks::TRACKS,
 };
 
 pub const UI_PANEL: Color = Color::srgba(0.03, 0.035, 0.05, 0.62);
@@ -423,7 +424,7 @@ fn times(car: Single<&LapTimer, With<Player>>, bot: Res<Bot>, tape: Res<Tape>, r
                 lines.push(format!("ghost     {gap:+.2}"));
             }
         } else {
-            lines.push(format!("race   {}", clock(race.clock)));
+            lines.push(format!("{}   {}", race.round().map_or("race".into(), |k| format!("cup {}/{}", k + 1, TRACKS.len())), clock(race.clock)));
         }
         if let Some(last) = timer.last {
             lines.push(format!("last   {}", clock(last)));

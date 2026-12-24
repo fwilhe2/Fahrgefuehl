@@ -43,6 +43,8 @@ There are:
 
 - **Race**: five rivals, 1 to 9 laps, three strengths. They drive the same
   car with the same physics, look for a way past, leave room, and draft.
+  A **cup** is one race on each of the five tracks, with points for every
+  place: 10, 7, 5, 3, 2 and 1.
 - **Time trial**: alone against the clock and the ghost of your best lap,
   which is kept in `saves/`.
 - **Free drive**: the circuit alone; on the Heimring `T` switches to the
@@ -308,7 +310,7 @@ has so much health left (0: it burns), `RACING_WEATHER=rain` (`clear`,
 `cloudy`, `overcast`, `storm`, `fog`) in weather that stays; `RACING_HANDLING=loose` with another
 handling. `RACING_MODE=race`
 (`trial`, `free`, `menu`) says what to start, `RACING_LEVEL=bergpass` (any
-circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset` and
+circuit, `playground`, `stadium`, `autobahn`) where, `RACING_MOOD=sunset`, `RACING_CUP=1` and
 `RACING_QUALITY=low` how it looks, for that run only; `RACING_NO_HUD=1`
 hides the instruments. `RACING_KEYS="1:Enter,9:KeyW+30"`
 presses keys at those seconds, to walk through menus and races from a

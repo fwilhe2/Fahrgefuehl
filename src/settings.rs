@@ -46,6 +46,7 @@ struct Saved {
     paint: usize,
     skill: usize,
     laps: u32,
+    cup: bool,
     mood: Mood,
     /// The circuit, by its key.
     track: String,
@@ -68,7 +69,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { quality: Quality::default(), fullscreen: false, muted: false, loud: Loudness::default().level, paint: 0, skill: 1, laps: 3, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
+        Self { quality: Quality::default(), fullscreen: false, muted: false, loud: Loudness::default().level, paint: 0, skill: 1, laps: 3, cup: false, mood: Mood::default(), track: TRACKS[0].key.into(), left_at: 0.0, left_on: route::ways()[0].key.clone(), road: route::ways()[0].key.clone(), to: String::new(), left_hour: 10.0, hour: 10.0, style: Style::default(), drive: Mode::Race, tempomat: (false, 130) }
     }
 }
 
@@ -119,6 +120,8 @@ fn load(mut graphics: ResMut<Graphics>, mut loud: ResMut<Loudness>, mut game: Re
     if let Some(laps) = std::env::var("RACING_LAPS").ok().and_then(|l| l.parse().ok()) {
         race.laps = laps;
     }
+    // `RACING_CUP=1` for this run.
+    race.cup = std::env::var("RACING_CUP").map_or(saved.cup, |c| c == "1");
     *mood = match std::env::var("RACING_MOOD").as_deref() {
         Ok("afternoon") => Mood::Afternoon,
         Ok("sunset") => Mood::Sunset,
@@ -129,7 +132,7 @@ fn load(mut graphics: ResMut<Graphics>, mut loud: ResMut<Loudness>, mut game: Re
 
 /// Screenshots and tours leave the player's settings alone.
 fn scripted() -> bool {
-    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_DAMAGE", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
+    ["RACING_TOUR", "RACING_SCREENSHOT", "RACING_QUALITY", "RACING_MOOD", "RACING_LAPS", "RACING_CUP", "RACING_LEVEL", "RACING_HANDLING", "RACING_WAY", "RACING_TO", "RACING_DAMAGE", "RACING_KEYS", "RACING_HOUR", "RACING_WEATHER"].into_iter().any(|v| std::env::var_os(v).is_some())
 }
 
 fn keep(graphics: Res<Graphics>, loud: Res<Loudness>, game: Res<Game>, race: Res<Race>, mood: Res<Mood>, tempomat: Res<Tempomat>, navi: Res<Navi>, mut last: Local<Option<Saved>>) {
@@ -141,6 +144,7 @@ fn keep(graphics: Res<Graphics>, loud: Res<Loudness>, game: Res<Game>, race: Res
         paint: game.paint,
         skill: Skill::ALL.iter().position(|s| *s == race.skill).unwrap_or(1),
         laps: race.laps,
+        cup: race.cup,
         mood: *mood,
         track: TRACKS[game.track].key.into(),
         left_at: game.left_at,

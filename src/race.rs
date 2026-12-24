@@ -69,11 +69,62 @@ pub struct Race {
     pub clock: f32,
     pub laps: u32,
     pub skill: Skill,
+    /// Not one race but a cup, and how that stands.
+    pub cup: bool,
+    pub standing: Standing,
 }
 
 impl Default for Race {
     fn default() -> Self {
-        Self { phase: Phase::Off, clock: 0.0, laps: 3, skill: Skill::default() }
+        Self { phase: Phase::Off, clock: 0.0, laps: 3, skill: Skill::default(), cup: false, standing: Standing::default() }
+    }
+}
+
+impl Race {
+    /// The race of the cup that is on, from 0, if it is one.
+    pub fn round(&self) -> Option<usize> {
+        self.cup.then_some(self.standing.round)
+    }
+}
+
+/// What a place is worth in a cup, the first first.
+pub const POINTS: [u32; RIVALS.len() + 1] = [10, 7, 5, 3, 2, 1];
+
+/// A cup: one race on every circuit, in their order.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Standing {
+    pub round: usize,
+    /// From the races before this one; the player's last.
+    points: [u32; RIVALS.len() + 1],
+    /// The circuit that was chosen before it.
+    pub home: usize,
+}
+
+impl Standing {
+    /// Nothing driven yet; `home` is the circuit chosen before.
+    pub fn new(home: usize) -> Self {
+        Self { home, ..default() }
+    }
+
+    /// With what this race brings as things are.
+    pub fn points(&self, racer: &Racer) -> u32 {
+        let slot = RIVALS.iter().position(|r| r.0 == racer.name).unwrap_or(RIVALS.len());
+        self.points[slot] + racer.place.checked_sub(1).and_then(|k| POINTS.get(k)).unwrap_or(&0)
+    }
+
+    /// On to the next race, with the points from this one.
+    pub fn next<'a>(&mut self, racers: impl Iterator<Item = &'a Racer>) {
+        let mut points = self.points;
+        for racer in racers {
+            points[RIVALS.iter().position(|r| r.0 == racer.name).unwrap_or(RIVALS.len())] = self.points(racer);
+        }
+        self.points = points;
+        self.round += 1;
+    }
+
+    /// Who leads comes first; with as many points, who was ahead last.
+    pub fn order(&self, a: &Racer, b: &Racer) -> std::cmp::Ordering {
+        self.points(b).cmp(&self.points(a)).then(a.place.cmp(&b.place))
     }
 }
 
@@ -391,6 +442,20 @@ mod tests {
 
     fn count<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {
         app.world_mut().query_filtered::<(), F>().iter(app.world()).count()
+    }
+
+    #[test]
+    fn a_cup_adds_up() {
+        let racers = |order: [&'static str; 6]| order.iter().enumerate().map(|(k, name)| Racer { name, progress: 0.0, from_line: 0.0, place: k + 1, finish: None }).collect::<Vec<_>>();
+        let mut cup = Standing::default();
+        let first = racers(["Ada", "You", "Bruno", "Cleo", "Dario", "Edda"]);
+        cup.next(first.iter());
+        let mut second = racers(["You", "Bruno", "Edda", "Ada", "Cleo", "Dario"]);
+        assert_eq!((cup.round, cup.points(&second[0]), cup.points(&second[3])), (1, 17, 13));
+        second.sort_by(|a, b| cup.order(a, b));
+        // Edda has as many as Cleo, and came in before.
+        assert_eq!(second.iter().map(|r| r.name).collect::<Vec<_>>(), ["You", "Ada", "Bruno", "Edda", "Cleo", "Dario"]);
+        assert_eq!(second.iter().map(|r| cup.points(r)).sum::<u32>(), 2 * POINTS.iter().sum::<u32>());
     }
 
     #[test]

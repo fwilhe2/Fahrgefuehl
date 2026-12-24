@@ -22,7 +22,7 @@ use crate::{
     navi::Navi,
     photo::Photo,
     picker::{List, Picker},
-    race::{Race, Racer, Skill},
+    race::{POINTS, Race, Racer, Skill, Standing},
     score,
     settings::{Graphics, Quality},
     sky::Mood,
@@ -56,6 +56,9 @@ enum Item {
     ToMenu,
     Back,
     Quit,
+    /// In a cup, from the results.
+    Next,
+    Event,
     Track,
     Rivals,
     Laps,
@@ -79,7 +82,8 @@ fn first(game: &Game) -> Option<Page> {
 }
 
 impl Page {
-    fn items(self, mode: Mode) -> &'static [Item] {
+    /// Its rows; in a cup, by its races, from 0.
+    fn items(self, mode: Mode, round: Option<usize>) -> &'static [Item] {
         use Item::*;
         match self {
             Page::Home => &[
@@ -95,7 +99,9 @@ impl Page {
                 Open(Page::Credits),
                 Quit,
             ],
-            Page::Drive(Mode::Race) => &[Start, Track, Laps, Rivals, Light, Back],
+            // That goes to all of them.
+            Page::Drive(Mode::Race) if round.is_some() => &[Start, Event, Laps, Rivals, Light, Back],
+            Page::Drive(Mode::Race) => &[Start, Event, Track, Laps, Rivals, Light, Back],
             Page::Drive(Mode::Autobahn) => &[Start, Many(List::Way), Many(List::From), Many(List::Goal), Many(List::Hour), Back],
             Page::Drive(Mode::Stadium | Mode::Playground) => &[Start, Light, Back],
             Page::Drive(_) => &[Start, Track, Light, Back],
@@ -104,6 +110,8 @@ impl Page {
             Page::Controls | Page::Credits => &[Back],
             Page::Pause if mode == Mode::Autobahn => &[Resume, Restart, Many(List::Goal), Many(List::Tempomat), Handling, Photo, Open(Page::Settings), Open(Page::Controls), ToMenu],
             Page::Pause => &[Resume, Restart, Handling, Photo, Open(Page::Settings), Open(Page::Controls), ToMenu],
+            Page::Results if mode == Mode::Race && round.is_some_and(|k| k + 1 < TRACKS.len()) => &[Next, ToMenu],
+            Page::Results if mode == Mode::Race && round.is_some() => &[ToMenu],
             Page::Results => &[Restart, ToMenu],
         }
     }
@@ -166,6 +174,8 @@ impl Item {
             Item::ToMenu => "Main menu",
             Item::Back => "Back",
             Item::Quit => "Quit",
+            Item::Next => "Next race",
+            Item::Event => "Event",
             Item::Track => "Track",
             Item::Rivals => "Rivals",
             Item::Laps => "Laps",
@@ -186,6 +196,7 @@ impl Item {
     fn kind(self, t: &Things) -> Kind {
         let few = |all: &[&str], now: usize| Kind::Few(all.iter().map(|s| s.to_string()).collect(), now);
         match self {
+            Item::Event => few(&["One race", "Cup"], t.race.cup as usize),
             Item::Track => few(&TRACKS.map(|t| t.name), t.game.track),
             Item::Rivals => few(&["Easy", "Medium", "Hard"], which(&Skill::ALL, t.race.skill)),
             Item::Laps => Kind::Few((1..=9).map(|n| n.to_string()).collect(), t.race.laps as usize - 1),
@@ -203,6 +214,7 @@ impl Item {
     /// Takes the `n`-th of a few.
     fn set(self, n: usize, t: &mut Things) {
         match self {
+            Item::Event => t.race.cup = n == 1,
             Item::Track => t.game.track = n,
             Item::Rivals => t.race.skill = Skill::ALL[n],
             Item::Laps => t.race.laps = n as u32 + 1,
@@ -221,7 +233,7 @@ impl Item {
     fn aside(self, t: &Things) -> String {
         let track = TRACKS[t.game.track].name;
         match self {
-            Item::Open(Page::Drive(Mode::Race)) => format!("{track}, {} lap{}, {} rivals", t.race.laps, if t.race.laps == 1 { "" } else { "s" }, format!("{:?}", t.race.skill).to_lowercase()),
+            Item::Open(Page::Drive(Mode::Race)) => format!("{}, {} lap{}, {} rivals", if t.race.cup { "the cup" } else { track }, t.race.laps, if t.race.laps == 1 { "" } else { "s" }, format!("{:?}", t.race.skill).to_lowercase()),
             Item::Open(Page::Drive(Mode::TimeTrial)) => format!("{track}, against your best lap"),
             Item::Open(Page::Drive(Mode::Free)) => format!("{track}, nobody else"),
             Item::Open(Page::Drive(Mode::Autobahn)) => {
@@ -246,7 +258,9 @@ impl Item {
         match self {
             Item::Many(list) => list.words(None, &t.game, &t.navi),
             Item::Start if page == Page::Drive(Mode::Autobahn) => (if t.navi.goal.is_some() { List::Goal } else { List::Way }).words(None, &t.game, &t.navi),
-            Item::Start if page.items(Mode::Menu).contains(&Item::Track) => track(),
+            Item::Event | Item::Start if page == Page::Drive(Mode::Race) && t.race.cup => format!("a race on each of the {} tracks, and points for every place", TRACKS.len()),
+            Item::Event => "one track, and the first over the line wins".into(),
+            Item::Start if page.items(Mode::Menu, None).contains(&Item::Track) => track(),
             Item::Track => track(),
             Item::Start | Item::Back | Item::Open(_) => match page {
                 Page::Drive(Mode::Stadium) => "two against two, three minutes".into(),
@@ -312,7 +326,7 @@ pub fn choose(
     mut exit: MessageWriter<AppExit>,
     spots: Query<(&Spot, &ComputedNode, &UiGlobalTransform)>,
     curtain: Query<(), With<Curtain>>,
-    (mut commands, players): (Commands, Query<Entity, With<Player>>),
+    (mut commands, players, racers): (Commands, Query<Entity, With<Player>>, Query<&Racer>),
 ) {
     // Not through the curtain, nor when one is on the way already.
     if picker.busy || t.photo.on || wanted.0.is_some() || !curtain.is_empty() {
@@ -325,7 +339,7 @@ pub fn choose(
         asked.let_go();
         if up == Some(Page::Home) {
             // Where one was last.
-            menu.at = which(Page::Home.items(t.game.mode), Item::Open(Page::Drive(t.game.last)));
+            menu.at = which(Page::Home.items(t.game.mode, None), Item::Open(Page::Drive(t.game.last)));
         }
     }
     let Some(up) = up else {
@@ -337,7 +351,7 @@ pub fn choose(
         return;
     };
     let page = menu.then.map_or(up, |t| t.0);
-    let list = page.items(t.game.mode);
+    let list = page.items(t.game.mode, t.race.round());
     let last = list.len() - 1;
     menu.at = menu.at.min(last);
     if asked.step.y != 0 {
@@ -419,6 +433,10 @@ pub fn choose(
         Item::Start => {
             if let Page::Drive(mode) = page {
                 t.game.last = mode;
+                if mode == Mode::Race && t.race.cup {
+                    t.race.standing = Standing::new(t.game.track);
+                    t.game.track = 0;
+                }
                 wanted.0 = Some(mode);
             }
         }
@@ -428,7 +446,17 @@ pub fn choose(
         }
         Item::Restart => wanted.0 = Some(t.game.mode),
         Item::Photo => t.photo.on = true,
-        Item::ToMenu => wanted.0 = Some(Mode::Menu),
+        Item::Next => {
+            t.race.standing.next(racers.iter());
+            t.game.track = t.race.standing.round % TRACKS.len();
+            wanted.0 = Some(Mode::Race);
+        }
+        Item::ToMenu => {
+            if t.game.mode == Mode::Race && t.race.cup {
+                t.game.track = t.race.standing.home;
+            }
+            wanted.0 = Some(Mode::Menu);
+        }
         Item::Quit => {
             exit.write(AppExit::Success);
         }
@@ -503,8 +531,19 @@ pub fn show(
 ) {
     let up = first(&t.game).filter(|up| menu.first == Some(*up) && !t.photo.on);
     let mut standings: Vec<_> = if t.game.results { racers.iter().collect() } else { Vec::new() };
-    standings.sort_by_key(|(r, _)| r.place);
-    let table: Vec<(String, bool)> = standings.iter().map(|(r, you)| (format!("{}  {:<6}  {}", r.place, r.name, r.finish.map_or("  -".into(), clock)), *you)).collect();
+    let cup = t.race.round().filter(|_| t.game.mode == Mode::Race);
+    standings.sort_by(|(a, _), (b, _)| if cup.is_some() { t.race.standing.order(a, b) } else { a.place.cmp(&b.place) });
+    let mut table: Vec<(String, bool)> = standings
+        .iter()
+        .enumerate()
+        .map(|(k, (r, you))| {
+            let points = cup.map_or(String::new(), |_| format!("  {:>4}  {:>5}", format!("+{}", POINTS[r.place.clamp(1, POINTS.len()) - 1]), t.race.standing.points(r)));
+            (format!("{}  {:<6}  {:<8}{points}", k + 1, r.name, r.finish.map_or("  -".into(), clock)), *you)
+        })
+        .collect();
+    if cup.is_some() && !table.is_empty() {
+        table.insert(0, (format!("{:<11}{:<8}  {:>4}  {:>5}", "", "time", "race", "total"), false));
+    }
     let now = up.map_or(String::new(), |up| {
         let g = &t.game;
         let drive = (g.track, g.road, g.from, g.hour, g.style, g.paint, &t.navi.goal);
@@ -519,7 +558,7 @@ pub fn show(
     }
     let Some(up) = up else { return };
     let page = menu.then.map_or(up, |t| t.0);
-    let list = page.items(t.game.mode);
+    let list = page.items(t.game.mode, t.race.round());
     let at = menu.at.min(list.len() - 1);
     let home = up == Page::Home;
     let title = title.get_or_insert_with(|| images.add(letters::image("FAHRGEFÜHL"))).clone();
@@ -529,8 +568,14 @@ pub fn show(
     let light = |alpha: f32| Color::srgba(1.0, 1.0, 1.0, alpha);
     let head = match page {
         Page::Results => match standings.iter().find(|(_, you)| *you) {
+            // The last race of a cup says how that went.
+            Some((you, _)) if cup.is_some_and(|k| k + 1 == TRACKS.len()) => match standings.iter().position(|(_, you)| *you) {
+                Some(0) => "You win the cup!".into(),
+                k => format!("{} in the cup, {} in this race", nth(k.map_or(you.place, |k| k + 1)), nth(you.place)),
+            },
+            Some((you, _)) if let Some(k) = cup => format!("Race {} of {}: {}", k + 1, TRACKS.len(), nth(you.place)),
             Some((you, _)) if you.place == 1 => "You win!".into(),
-            Some((you, _)) => format!("Finished {}{}", you.place, ["", "st", "nd", "rd"].get(you.place).unwrap_or(&"th")),
+            Some((you, _)) => format!("Finished {}", nth(you.place)),
             None => t.game.headline.clone(),
         },
         _ => page.name().to_string(),
@@ -694,6 +739,11 @@ pub fn show(
         });
 }
 
+/// 1st, 2nd; there are never as many as twenty-one.
+fn nth(place: usize) -> String {
+    format!("{place}{}", ["th", "st", "nd", "rd"].get(place).unwrap_or(&"th"))
+}
+
 /// What to press there.
 fn keys(hand: Hand, page: Page, kind: Kind, inside: bool) -> Vec<(String, &'static str)> {
     let list = matches!(kind, Kind::Many(_));
@@ -822,7 +872,7 @@ mod tests {
 
     /// The row of an item on the page that is up.
     fn row(app: &App, item: Item) -> usize {
-        which(page(app).items(app.world().resource::<Game>().mode), item)
+        which(page(app).items(app.world().resource::<Game>().mode, app.world().resource::<Race>().round()), item)
     }
 
     /// From the start into every kind of drive, with one hand each.
@@ -868,12 +918,12 @@ mod tests {
         ];
         for (hand, enter, back) in hands {
             let mut app = app(Mode::Menu);
-            for (n, item) in Page::Home.items(Mode::Menu).iter().enumerate() {
+            for (n, item) in Page::Home.items(Mode::Menu, None).iter().enumerate() {
                 let Item::Open(to) = *item else { continue };
                 app.world_mut().resource_mut::<Menu>().at = n;
                 enter(&mut app, n);
                 assert_eq!(page(&app), to, "{hand}");
-                assert!(to.items(Mode::Menu).contains(&Item::Back), "a mouse needs something to click");
+                assert!(to.items(Mode::Menu, None).contains(&Item::Back), "a mouse needs something to click");
                 back(&mut app);
                 assert_eq!((page(&app), app.world().resource::<Menu>().at), (Page::Home, n), "{hand}");
             }
@@ -897,7 +947,7 @@ mod tests {
         }
         for up in DRIVES.map(Page::Drive).into_iter().chain([Page::Car, Page::Settings]) {
             app.world_mut().resource_mut::<Menu>().then = Some((up, 0));
-            for (n, item) in up.items(Mode::Menu).iter().enumerate() {
+            for (n, item) in up.items(Mode::Menu, None).iter().enumerate() {
                 let few = {
                     let world = app.world_mut();
                     let mut state = bevy::ecs::system::SystemState::<Things>::new(world);
@@ -918,6 +968,10 @@ mod tests {
                 for (i, words) in few.iter().enumerate() {
                     click(&mut app, Spot::One(n, i));
                     assert_eq!(*words, value(app.world_mut(), *item));
+                }
+                if !few.is_empty() {
+                    // A cup's page has other rows.
+                    click(&mut app, Spot::One(n, 0));
                 }
                 if few.is_empty() {
                     let before = value(app.world_mut(), *item);
@@ -979,6 +1033,33 @@ mod tests {
         press(&mut app, KeyCode::ArrowDown);
         press(&mut app, KeyCode::Enter);
         assert_eq!(wanted(&app), Some(Mode::Race), "restart");
+    }
+
+    /// Through a cup, from the page to the last results; and the circuit that
+    /// was chosen before is chosen after it.
+    #[test]
+    fn a_cup_goes_to_every_track() {
+        let mut app = app(Mode::Menu);
+        app.world_mut().resource_mut::<Game>().track = 3;
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.world().resource::<Menu>().at, row(&app, Item::Event));
+        press(&mut app, KeyCode::ArrowRight);
+        assert!(!page(&app).items(Mode::Menu, app.world().resource::<Race>().round()).contains(&Item::Track));
+        press(&mut app, KeyCode::ArrowUp);
+        press(&mut app, KeyCode::Enter);
+        for k in 0..TRACKS.len() {
+            let world = app.world_mut();
+            assert_eq!((world.resource::<Wanted>().0, world.resource::<Game>().track, world.resource::<Race>().round()), (Some(Mode::Race), k, Some(k)));
+            world.resource_mut::<Wanted>().0 = None;
+            let mut game = world.resource_mut::<Game>();
+            (game.mode, game.results) = (Mode::Race, false);
+            app.update();
+            app.world_mut().resource_mut::<Game>().results = true;
+            app.update();
+            press(&mut app, KeyCode::Enter);
+        }
+        assert_eq!((wanted(&app), app.world().resource::<Game>().track), (Some(Mode::Menu), 3));
     }
 
     /// Back where there is nothing to go back to: near the way out, not out.

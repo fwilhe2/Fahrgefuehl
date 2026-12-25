@@ -353,3 +353,9 @@ discrete Radeon draw together. A USB-C charger that negotiates only 9 V
 (about 30 W, see `/sys/class/power_supply/ucsi-*/voltage_max`) does
 that. Use a 65 W (20 V) charger, or render on the Intel GPU:
 `WGPU_ADAPTER_NAME=intel cargo run`. Lower graphics quality draws less, too.
+
+## Licence
+
+The game is under the [MIT licence](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), whichever you like better. The map data
+in `data/` is not: see the end of *Places, and how large they can be*.

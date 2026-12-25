@@ -160,6 +160,32 @@ A missing package shows up as a build script failing with "Package alsa
 was not found" (or libudev, wayland-client): install the package above
 and run `cargo run` again.
 
+### Ready-made builds
+
+The [releases](https://github.com/fwilhe2/Fahrgefuehl/releases) have the game
+for Linux, macOS and Windows, each for x86-64 and Arm. Unpack it and start it
+from its own folder: `presets/` and `saves/` are looked for where it is
+started.
+
+```sh
+cd fahrgefuehl-linux-x86_64 && ./fahrgefuehl
+```
+
+The Linux builds need glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40)
+and a Vulkan driver. The builds are not signed. macOS refuses them until
+`xattr -dr com.apple.quarantine fahrgefuehl-macos-arm64`; Windows warns, and
+starts them after *More info*, *Run anyway*.
+
+`.github/workflows/release.yml` makes them: push a tag, and a while later
+there is a release.
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Started by hand (*Actions*, *Release*, *Run workflow*) it builds the same
+archives without releasing anything.
+
 ## Controls
 
 | | Keyboard | Gamepad |
